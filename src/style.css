@@ -35,9 +35,9 @@ h1 { margin: 0; font-size: clamp(52px, 14vw, 104px); line-height: .82; letter-sp
 .join-row button { min-width: 92px; border: 1px solid #ff69bb; border-radius: 0 8px 8px 0; color: #fff; background: linear-gradient(110deg, #e735a4, #ff6aa6); box-shadow: 0 0 24px rgba(255,54,171,.3); }
 #connection-status { max-width: min(500px, calc(100vw - 48px)); min-height: 20px; margin: 14px 0 0; color: #fff57a; font-family: system-ui, sans-serif; font-size: 12px; letter-spacing: 1px; overflow-wrap: anywhere; }
 #touch-controls { position: absolute; z-index: 6; bottom: max(12px, env(safe-area-inset-bottom)); left: 12px; right: 12px; display: none; align-items: flex-end; justify-content: space-between; pointer-events: none; }
-.drive-controls, .action-controls { display: flex; gap: 6px; }
+.steer-controls, .throttle-controls, .action-controls { display: flex; gap: 6px; }
 #touch-controls button { width: clamp(48px, 14vw, 62px); height: clamp(48px, 14vw, 62px); padding: 0; border: 1px solid rgba(72,247,255,.7); border-radius: 50%; color: #48f7ff; background: rgba(9,5,26,.72); font-size: 25px; font-weight: 900; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; backdrop-filter: blur(5px); }
-.drive-controls button { width: clamp(44px, 13vw, 56px) !important; height: clamp(44px, 13vw, 56px) !important; font-size: 20px !important; }
+.steer-controls button, .throttle-controls button { width: clamp(44px, 13vw, 56px) !important; height: clamp(44px, 13vw, 56px) !important; font-size: 20px !important; }
 #boost-button, #reset-button { font-size: 12px !important; }
 #boost-button { color: #fff57a !important; border-color: rgba(255,245,122,.7) !important; }
 #reset-button { color: #ff8fc8 !important; border-color: rgba(255,143,200,.7) !important; }
@@ -52,7 +52,7 @@ h1 { margin: 0; font-size: clamp(52px, 14vw, 104px); line-height: .82; letter-sp
 }
 @media (max-width: 360px) {
 	#touch-controls { left: 8px; right: 8px; gap: 4px; }
-	.drive-controls, .action-controls { gap: 4px; }
-	.drive-controls button { width: 42px !important; height: 42px !important; font-size: 18px !important; }
+	.steer-controls, .throttle-controls, .action-controls { gap: 4px; }
+	.steer-controls button, .throttle-controls button { width: 42px !important; height: 42px !important; font-size: 18px !important; }
 	#touch-controls #boost-button, #touch-controls #reset-button { width: 46px; height: 46px; font-size: 10px !important; }
 }
