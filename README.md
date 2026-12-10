@@ -22,7 +22,7 @@ npm run preview
 
 - Desktop: WASD or arrow keys to drive; Shift or Space to boost; R or Reset to reposition your car; Escape or P to pause/resume.
 - Phone/tablet: Use the left-side steering and right-side throttle controls, plus boost and reset. Tap the pause icon to pause/resume. Landscape gives the widest arena view; portrait remains supported.
-- Ambient music is an original synthesized loop. Use **MUSIC: ON/OFF** in the menu or pause screen to mute/unmute it; the choice is remembered on the device.
+- Music is an original synthesized lo-fi cybercore loop with a mellow half-time beat. Use **LOFI: ON/OFF** in the menu or pause screen to mute/unmute it; the choice is remembered on the device. The game has no engine, boost, or collision sound effects.
 - Solo: Play against the arena opponent.
 - Online: Host a room and share the displayed room link/code, or join with a room code. One guest is supported per room.
 

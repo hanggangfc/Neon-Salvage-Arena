@@ -180,12 +180,85 @@ let musicGain: GainNode | undefined;
 let chordTimer = 0;
 const musicOscillators: OscillatorNode[] = [];
 const chordProgression = [
-  [110, 164.81, 220, 329.63],
-  [98, 146.83, 196, 293.66],
-  [130.81, 196, 261.63, 392],
-  [87.31, 130.81, 174.61, 261.63]
+  [110, 164.81, 220, 261.63, 329.63], // Am9
+  [87.31, 130.81, 174.61, 220, 261.63], // Fmaj7
+  [130.81, 196, 261.63, 329.63, 392], // Cmaj9
+  [98, 146.83, 196, 246.94, 293.66] // G6
 ];
-let chordIndex = 0;
+const melody = [440, 523.25, 659.25, 587.33, 523.25, 392, 440, 523.25, 659.25, 783.99, 659.25, 587.33, 523.25, 440, 392, 0];
+let chordIndex = -1;
+let beatIndex = 0;
+const tempo = 78;
+let noiseBuffer: AudioBuffer | undefined;
+
+function playKick(time: number) {
+  if (!audioContext || !musicGain) return;
+  const oscillator = audioContext.createOscillator();
+  const envelope = audioContext.createGain();
+  oscillator.type = 'sine';
+  oscillator.frequency.setValueAtTime(105, time);
+  oscillator.frequency.exponentialRampToValueAtTime(48, time + .18);
+  envelope.gain.setValueAtTime(.32, time);
+  envelope.gain.exponentialRampToValueAtTime(.001, time + .22);
+  oscillator.connect(envelope);
+  envelope.connect(musicGain);
+  oscillator.start(time);
+  oscillator.stop(time + .23);
+}
+
+function playSoftSnare(time: number) {
+  if (!audioContext || !musicGain || !noiseBuffer) return;
+  const source = audioContext.createBufferSource();
+  const filter = audioContext.createBiquadFilter();
+  const envelope = audioContext.createGain();
+  source.buffer = noiseBuffer;
+  filter.type = 'bandpass';
+  filter.frequency.value = 1450;
+  filter.Q.value = .7;
+  envelope.gain.setValueAtTime(.075, time);
+  envelope.gain.exponentialRampToValueAtTime(.001, time + .16);
+  source.connect(filter);
+  filter.connect(envelope);
+  envelope.connect(musicGain);
+  source.start(time);
+  source.stop(time + .17);
+}
+
+function playSoftHat(time: number) {
+  if (!audioContext || !musicGain || !noiseBuffer) return;
+  const source = audioContext.createBufferSource();
+  const filter = audioContext.createBiquadFilter();
+  const envelope = audioContext.createGain();
+  source.buffer = noiseBuffer;
+  filter.type = 'highpass';
+  filter.frequency.value = 7200;
+  envelope.gain.setValueAtTime(.016, time);
+  envelope.gain.exponentialRampToValueAtTime(.001, time + .045);
+  source.connect(filter);
+  filter.connect(envelope);
+  envelope.connect(musicGain);
+  source.start(time);
+  source.stop(time + .05);
+}
+
+function playSoftNote(frequency: number, time: number) {
+  if (!audioContext || !musicGain) return;
+  const oscillator = audioContext.createOscillator();
+  const filter = audioContext.createBiquadFilter();
+  const envelope = audioContext.createGain();
+  oscillator.type = 'triangle';
+  oscillator.frequency.value = frequency;
+  filter.type = 'lowpass';
+  filter.frequency.value = 1150;
+  envelope.gain.setValueAtTime(.001, time);
+  envelope.gain.linearRampToValueAtTime(.035, time + .035);
+  envelope.gain.exponentialRampToValueAtTime(.001, time + .48);
+  oscillator.connect(filter);
+  filter.connect(envelope);
+  envelope.connect(musicGain);
+  oscillator.start(time);
+  oscillator.stop(time + .5);
+}
 
 function prepareAmbientMusic() {
   if (muted) return;
@@ -199,32 +272,53 @@ function prepareAmbientMusic() {
   audioContext = new AudioContextClass();
   const filter = audioContext.createBiquadFilter();
   filter.type = 'lowpass';
-  filter.frequency.value = 700;
+  filter.frequency.value = 1250;
   musicGain = audioContext.createGain();
   musicGain.gain.value = 0;
   filter.connect(musicGain);
   musicGain.connect(audioContext.destination);
 
-  const chordGains = [0.18, 0.12, 0.08, 0.045];
+  const padGains = [.12, .055, .045, .032, .022];
   chordProgression[0].forEach((frequency, index) => {
     const oscillator = audioContext!.createOscillator();
     const voiceGain = audioContext!.createGain();
-    oscillator.type = index === 0 ? 'sine' : 'triangle';
+    oscillator.type = index < 2 ? 'sine' : 'triangle';
     oscillator.frequency.value = frequency;
-    voiceGain.gain.value = chordGains[index];
+    oscillator.detune.value = index % 2 === 0 ? -4 : 4;
+    voiceGain.gain.value = padGains[index];
     oscillator.connect(voiceGain);
     voiceGain.connect(filter);
     oscillator.start();
     musicOscillators.push(oscillator);
   });
 
+  noiseBuffer = audioContext.createBuffer(1, Math.floor(audioContext.sampleRate * .2), audioContext.sampleRate);
+  const noise = noiseBuffer.getChannelData(0);
+  for (let index = 0; index < noise.length; index++) noise[index] = (Math.random() * 2 - 1) * (1 - index / noise.length * .35);
+
+  const beatLength = 60 / tempo;
   chordTimer = window.setInterval(() => {
-    if (!audioContext || audioContext.state === 'closed') return;
-    chordIndex = (chordIndex + 1) % chordProgression.length;
-    chordProgression[chordIndex].forEach((frequency, index) => {
-      musicOscillators[index].frequency.setTargetAtTime(frequency, audioContext!.currentTime, 2.2);
-    });
-  }, 8000);
+    if (!audioContext || audioContext.state === 'closed' || !running || muted || paused || localPaused) return;
+    const time = audioContext.currentTime + .025;
+    const step = beatIndex % 8;
+
+    if (step === 0) {
+      chordIndex = (chordIndex + 1) % chordProgression.length;
+      chordProgression[chordIndex].forEach((frequency, index) => {
+        musicOscillators[index].frequency.setTargetAtTime(frequency, time, .45);
+      });
+    }
+
+    if (step === 0 || step === 4) playKick(time);
+    if (step === 2 || step === 6) playSoftSnare(time);
+    if (step % 2 === 1) playSoftHat(time);
+
+    const note = melody[beatIndex % melody.length];
+    if (note && (step === 1 || step === 5 || (step === 3 && beatIndex % 16 === 11))) {
+      playSoftNote(note, time);
+    }
+    beatIndex++;
+  }, beatLength * 500);
   void audioContext.resume();
 }
 
@@ -232,7 +326,7 @@ function startAmbientMusic() {
   prepareAmbientMusic();
   if (!audioContext || !musicGain) return;
   void audioContext.resume();
-  musicGain.gain.setTargetAtTime(muted ? 0 : .055, audioContext.currentTime, .8);
+  musicGain.gain.setTargetAtTime(muted ? 0 : .28, audioContext.currentTime, .8);
 }
 
 function fadeAmbientMusic() {
@@ -241,9 +335,9 @@ function fadeAmbientMusic() {
 
 function updateMusicButtons() {
   musicButtons.forEach(button => {
-    button.textContent = muted ? 'MUSIC: OFF' : 'MUSIC: ON';
+    button.textContent = muted ? 'LOFI: OFF' : 'LOFI: ON';
     button.setAttribute('aria-pressed', String(muted));
-    button.setAttribute('aria-label', muted ? 'Unmute ambient music' : 'Mute ambient music');
+    button.setAttribute('aria-label', muted ? 'Unmute lo-fi music' : 'Mute lo-fi music');
   });
 }
 
