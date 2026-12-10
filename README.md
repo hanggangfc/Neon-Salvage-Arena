@@ -1,61 +1,32 @@
-# Neon Salvage
-
-A responsive neon arcade browser game that can be installed as a PWA on supported mobile devices and played in desktop browsers.
-
-## Development
-
-```sh
-npm install
-npm run dev
-```
-
-Open the local URL printed by Vite.
-
-## Controls
-
-- Desktop: Left/Right arrow keys or A/D
-- Mobile: On-screen left/right buttons
-- Collect yellow salvage cores and avoid pink hazards.
-
-## Production build
-
-```sh
-npm run build
-npm run preview
-```
-
 # Neon Salvage Arena
 
-An original 3D neon car-soccer browser game built with Three.js, Cannon physics, and PeerJS.
+A responsive neon car-soccer game for desktop and mobile browsers, built with Three.js, Cannon physics, and PeerJS. It can also be installed as a PWA on supported devices.
 
-## Play locally
+## Run locally
+
+Requirements: Node.js 20 or newer.
 
 ```sh
 npm install
 npm run dev
 ```
 
-Open the local URL printed by Vite.
-
-## Controls
-
-- Desktop: WASD or arrow keys to drive; Shift or Space to boost
-- Mobile: On-screen steering and boost controls
-- Solo mode: Play against an arcade opponent
-- Online mode: Host a room and share the room link, or join with a room code
-
-## Publish on GitHub Pages
-
-1. Push this repository to GitHub on the `main` branch.
-2. Open **Settings → Pages**.
-3. Set **Source** to **GitHub Actions**.
-4. The included workflow publishes the PWA automatically after every push.
-
-PeerJS uses public signaling infrastructure. Gameplay traffic is peer-to-peer; no dedicated game server is included yet.
-
-## Production build
+Open the local URL printed by Vite. To create and test a production build:
 
 ```sh
 npm run build
 npm run preview
 ```
+
+## Controls
+
+- Desktop: WASD or arrow keys to drive; Shift or Space to boost; R or Reset to reposition your car.
+- Phone/tablet: Use the on-screen steer, forward, reverse, boost, and reset controls. Landscape orientation gives the widest arena view; portrait remains supported.
+- Solo: Play against the arena opponent.
+- Online: Host a room and share the displayed room link/code, or join with a room code. One guest is supported per room.
+
+Online rooms use PeerJS's public signaling service and peer-to-peer gameplay traffic. Online play requires a network that permits the signaling connection; no dedicated game server or TURN relay is included.
+
+## GitHub Pages
+
+The GitHub Actions workflow in `.github/workflows/deploy.yml` builds and deploys `dist` after pushes to `main`. Enable **Settings → Pages → Source: GitHub Actions** in the repository settings if Pages has not been enabled yet. The workflow can also be started manually from the Actions tab.

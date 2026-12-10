@@ -16,17 +16,18 @@ scene.background = new THREE.Color('#09051a');
 scene.fog = new THREE.FogExp2('#09051a', 0.018);
 
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 250);
+const isTouchDevice = matchMedia('(pointer: coarse)').matches;
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio, isTouchDevice ? 1.5 : 2));
 renderer.setSize(innerWidth, innerHeight);
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = !isTouchDevice;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 arena.appendChild(renderer.domElement);
 
 scene.add(new THREE.HemisphereLight('#8fdcff', '#17102d', 2));
 const sun = new THREE.DirectionalLight('#ffffff', 3);
 sun.position.set(-10, 24, 12);
-sun.castShadow = true;
+sun.castShadow = !isTouchDevice;
 sun.shadow.mapSize.set(1024, 1024);
 scene.add(sun);
 
@@ -199,6 +200,30 @@ window.addEventListener('blur', clearInput);
 document.addEventListener('visibilitychange', () => { if (document.hidden) clearInput(); });
 window.addEventListener('pointerdown', () => window.focus(), { passive: true });
 
+function bindTouchControl(id: string, key: keyof typeof keys) {
+  const button = document.querySelector<HTMLButtonElement>(`#${id}`)!;
+  const release = (event: PointerEvent) => {
+    keys[key] = false;
+    if (button.hasPointerCapture(event.pointerId)) button.releasePointerCapture(event.pointerId);
+  };
+
+  button.addEventListener('pointerdown', event => {
+    event.preventDefault();
+    keys[key] = true;
+    button.setPointerCapture(event.pointerId);
+  });
+  button.addEventListener('pointerup', release);
+  button.addEventListener('pointercancel', release);
+  button.addEventListener('lostpointercapture', () => { keys[key] = false; });
+  button.addEventListener('contextmenu', event => event.preventDefault());
+}
+
+bindTouchControl('left-button', 'left');
+bindTouchControl('right-button', 'right');
+bindTouchControl('forward-button', 'forward');
+bindTouchControl('back-button', 'back');
+bindTouchControl('boost-button', 'boost');
+
 function startMatch() {
   lobby.classList.add('hidden');
   running = true;
@@ -225,8 +250,18 @@ function hostMatch() {
     statusEl.textContent = `ROOM ${code} — Share ${url.href}`;
   });
   peer.on('connection', conn => {
+    if (hostConnections.some(active => active.open)) {
+      conn.close();
+      statusEl.textContent = `ROOM ${code} — Room is full`;
+      return;
+    }
     hostConnections.push(conn);
     conn.on('open', () => { statusEl.textContent = `ROOM ${code} — Player connected`; startMatch(); });
+    conn.on('close', () => {
+      hostConnections = hostConnections.filter(active => active !== conn);
+      remoteInput = { forward: 0, turn: 0, boost: false };
+      statusEl.textContent = `ROOM ${code} — Player disconnected`;
+    });
     conn.on('data', data => {
       const payload = data as { type: string; input: typeof remoteInput };
       if (payload.type === 'input') remoteInput = payload.input;
@@ -243,14 +278,29 @@ function joinMatch(code: string) {
     connection = peer!.connect(`neon-salvage-${code}`, { reliable: true });
     connection.on('open', () => { statusEl.textContent = 'Connected to arena'; startMatch(); });
     connection.on('data', data => {
-      const payload = data as { type: string; ball: number[]; player: number[]; opponent: number[]; blue: number; orange: number; time: number };
+      const payload = data as { type: string; ball: number[]; player: number[]; opponent: number[]; playerRotation: number[]; opponentRotation: number[]; blue: number; orange: number; time: number };
       if (payload.type !== 'snapshot') return;
       ballBody.position.set(payload.ball[0], payload.ball[1], payload.ball[2]);
       player.body.position.set(payload.player[0], payload.player[1], payload.player[2]);
       opponent.body.position.set(payload.opponent[0], payload.opponent[1], payload.opponent[2]);
+      player.body.quaternion.set(payload.playerRotation[0], payload.playerRotation[1], payload.playerRotation[2], payload.playerRotation[3]);
+      opponent.body.quaternion.set(payload.opponentRotation[0], payload.opponentRotation[1], payload.opponentRotation[2], payload.opponentRotation[3]);
       blueScore = payload.blue;
       orangeScore = payload.orange;
       matchSeconds = payload.time;
+      blueScoreEl.textContent = String(blueScore);
+      orangeScoreEl.textContent = String(orangeScore);
+      clockEl.textContent = `${Math.floor(matchSeconds / 60)}:${String(matchSeconds % 60).padStart(2, '0')}`;
+      if (matchSeconds === 0) {
+        running = false;
+        matchStatusEl.textContent = blueScore === orangeScore ? 'DRAW — KICKOFF AGAIN' : blueScore > orangeScore ? 'BLUE WINS' : 'ORANGE WINS';
+      }
+    });
+    connection.on('close', () => {
+      running = false;
+      clearInput();
+      lobby.classList.remove('hidden');
+      statusEl.textContent = 'Disconnected from host. Rejoin to play.';
     });
   });
   peer.on('error', error => { statusEl.textContent = `Could not join: ${error.type}`; });
@@ -321,7 +371,7 @@ function updateVehicle(dt: number) {
   input.boost = keys.boost;
 
   if (!solo && !isHost) {
-    connection?.send({ type: 'input', input });
+    if (connection?.open) connection.send({ type: 'input', input });
   } else {
     drive(player.body, input.turn, input.forward, input.boost, dt);
   }
@@ -329,12 +379,18 @@ function updateVehicle(dt: number) {
   if (solo) {
     const predictedX = THREE.MathUtils.clamp(ballBody.position.x + ballBody.velocity.x * .42, -17.5, 17.5);
     const predictedZ = THREE.MathUtils.clamp(ballBody.position.z + ballBody.velocity.z * .42, -10.5, 10.5);
-    let targetX = predictedX + 4.2;
+    // The bot attacks from behind the ball, but must never camp inside the left goal lane.
+    let targetX = THREE.MathUtils.clamp(predictedX + 4.2, -10.5, 15.5);
     let targetZ = predictedZ;
 
     if (predictedX < -7) {
-      targetX = THREE.MathUtils.clamp(predictedX + 6.5, -12, 12);
+      targetX = THREE.MathUtils.clamp(predictedX + 6.5, -6.5, 12);
       targetZ = THREE.MathUtils.clamp(predictedZ * .35, -3.8, 3.8);
+    }
+
+    if (opponent.body.position.x < -8 && Math.abs(opponent.body.position.z) < 5.2) {
+      opponent.body.position.x = -7.8;
+      if (opponent.body.velocity.x < 0) opponent.body.velocity.x = 0;
     }
 
     const botToTargetX = targetX - opponent.body.position.x;
@@ -364,16 +420,20 @@ function syncMeshes() {
   ball.position.copy(ballBody.position as unknown as THREE.Vector3);
   ball.quaternion.copy(ballBody.quaternion as unknown as THREE.Quaternion);
 
-  const carPosition = player.mesh.position;
+  const controlledCar = !solo && !isHost ? opponent : player;
+  const carPosition = controlledCar.mesh.position;
   const yawEuler = new CANNON.Vec3();
-  player.body.quaternion.toEuler(yawEuler);
+  controlledCar.body.quaternion.toEuler(yawEuler);
   const yaw = yawEuler.y;
 
   // Place the camera behind the car and look ahead along its driving direction.
   const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const portrait = innerHeight > innerWidth;
+  const cameraDistance = portrait ? 17 : isTouchDevice ? 14 : 12;
+  const cameraHeight = portrait ? 11 : 8;
   const desiredCamera = carPosition.clone()
-    .add(forward.clone().multiplyScalar(-12))
-    .add(new THREE.Vector3(0, 8, 0));
+    .add(forward.clone().multiplyScalar(-cameraDistance))
+    .add(new THREE.Vector3(0, cameraHeight, 0));
   desiredCamera.x = THREE.MathUtils.clamp(desiredCamera.x, -24, 24);
   desiredCamera.z = THREE.MathUtils.clamp(desiredCamera.z, -17, 17);
   camera.position.lerp(desiredCamera, .12);
@@ -388,11 +448,15 @@ function broadcastSnapshot() {
     ball: [ballBody.position.x, ballBody.position.y, ballBody.position.z],
     player: [player.body.position.x, player.body.position.y, player.body.position.z],
     opponent: [opponent.body.position.x, opponent.body.position.y, opponent.body.position.z],
+    playerRotation: [player.body.quaternion.x, player.body.quaternion.y, player.body.quaternion.z, player.body.quaternion.w],
+    opponentRotation: [opponent.body.quaternion.x, opponent.body.quaternion.y, opponent.body.quaternion.z, opponent.body.quaternion.w],
     blue: blueScore,
     orange: orangeScore,
     time: matchSeconds
   };
-  hostConnections.forEach(conn => conn.send(snapshot));
+  hostConnections.forEach(conn => {
+    if (conn.open) conn.send(snapshot);
+  });
 }
 
 let lastTime = performance.now();
@@ -408,7 +472,15 @@ function animate(now: number) {
 
   if (running) {
     updateVehicle(dt);
-    world.step(1 / 60, dt, 3);
+    const remoteClient = !solo && !isHost;
+    if (!remoteClient) world.step(1 / 60, dt, 3);
+
+    if (remoteClient) {
+      // The host owns the simulation; clients send input and render received snapshots.
+      syncMeshes();
+      renderer.render(scene, camera);
+      return;
+    }
 
     timerAccumulator += dt;
     if (timerAccumulator >= 1) {
@@ -488,7 +560,9 @@ function animate(now: number) {
 
 function resize() {
   camera.aspect = innerWidth / innerHeight;
+  camera.fov = innerHeight > innerWidth ? 68 : isTouchDevice ? 60 : 55;
   camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(devicePixelRatio, isTouchDevice ? 1.5 : 2));
   renderer.setSize(innerWidth, innerHeight);
 }
 window.addEventListener('resize', resize);
@@ -511,7 +585,4 @@ document.querySelector<HTMLButtonElement>('#reset-button')!.addEventListener('cl
   player.body.quaternion.set(0, 0, 0, 1);
 });
 
-solo = true;
-running = true;
-lobby.classList.add('hidden');
-matchStatusEl.textContent = 'SOLO ARENA';
+matchStatusEl.textContent = 'READY TO PLAY';
