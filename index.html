@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#09051a" />
+    <meta name="description" content="Neon Salvage — a 3D neon car-soccer arena." />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <title>Neon Salvage Arena</title>
+  </head>
+  <body>
+    <main id="app">
+      <div id="arena" aria-label="3D Neon Salvage arena"></div>
+      <section id="hud">
+        <div class="team blue"><span>BLUE</span><strong id="blue-score">0</strong></div>
+        <div class="match"><span id="match-status">SOLO ARENA</span><strong id="clock">5:00</strong></div>
+        <div class="team orange"><strong id="orange-score">0</strong><span>ORANGE</span></div>
+      </section>
+      <section id="lobby" class="panel">
+        <p class="eyebrow">ONLINE CAR-SOCCER</p>
+        <h1>NEON<br />SALVAGE</h1>
+        <p class="tagline">Drive. Boost. Score.</p>
+        <button id="solo-button" type="button">SOLO MATCH</button>
+        <div class="divider"><span>OR</span></div>
+        <button id="host-button" type="button">HOST ONLINE</button>
+        <div class="join-row">
+          <input id="room-input" maxlength="6" aria-label="Room code" placeholder="ROOM CODE" />
+          <button id="join-button" type="button">JOIN</button>
+        </div>
+        <p id="connection-status" role="status"></p>
+      </section>
+      <div id="touch-controls" aria-label="Touch controls">
+        <div class="drive-controls">
+          <button id="left-button" type="button" aria-label="Steer left">←</button>
+          <button id="forward-button" type="button" aria-label="Drive forward">▲</button>
+          <button id="back-button" type="button" aria-label="Drive backward">▼</button>
+          <button id="right-button" type="button" aria-label="Steer right">→</button>
+        </div>
+        <div class="action-controls">
+          <button id="reset-button" type="button" aria-label="Reset car">RESET</button>
+          <button id="boost-button" type="button" aria-label="Boost">BOOST</button>
+        </div>
+      </div>
+    </main>
+    <script type="module" src="./src/game.ts"></script>
+  </body>
+</html>

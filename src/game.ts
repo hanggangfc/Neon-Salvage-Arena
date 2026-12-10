@@ -1,0 +1,517 @@
+import './style.css';
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import Peer, { type DataConnection } from 'peerjs';
+
+const arena = document.querySelector<HTMLDivElement>('#arena')!;
+const lobby = document.querySelector<HTMLElement>('#lobby')!;
+const statusEl = document.querySelector<HTMLElement>('#connection-status')!;
+const blueScoreEl = document.querySelector<HTMLElement>('#blue-score')!;
+const orangeScoreEl = document.querySelector<HTMLElement>('#orange-score')!;
+const clockEl = document.querySelector<HTMLElement>('#clock')!;
+const matchStatusEl = document.querySelector<HTMLElement>('#match-status')!;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#09051a');
+scene.fog = new THREE.FogExp2('#09051a', 0.018);
+
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 250);
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+arena.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight('#8fdcff', '#17102d', 2));
+const sun = new THREE.DirectionalLight('#ffffff', 3);
+sun.position.set(-10, 24, 12);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+scene.add(sun);
+
+const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -14, 0) });
+world.allowSleep = false;
+world.broadphase = new CANNON.SAPBroadphase(world);
+
+const ballPhysicsMaterial = new CANNON.Material('ball');
+const arenaPhysicsMaterial = new CANNON.Material('arena');
+world.addContactMaterial(new CANNON.ContactMaterial(ballPhysicsMaterial, arenaPhysicsMaterial, {
+  friction: .25,
+  restitution: .82
+}));
+
+const floorBody = new CANNON.Body({ mass: 0, material: arenaPhysicsMaterial, shape: new CANNON.Plane() });
+floorBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+world.addBody(floorBody);
+
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(38, 24), new THREE.MeshStandardMaterial({ color: '#18124a', roughness: .42, metalness: .35 }));
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const grid = new THREE.GridHelper(38, 38, '#48f7ff', '#2d2473');
+grid.position.y = .012;
+scene.add(grid);
+
+function addWall(x: number, z: number, width: number, depth: number) {
+  const body = new CANNON.Body({ mass: 0, material: arenaPhysicsMaterial, shape: new CANNON.Box(new CANNON.Vec3(width / 2, 2.2, depth / 2)) });
+  body.position.set(x, 2.2, z);
+  world.addBody(body);
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, 4.4, depth), new THREE.MeshStandardMaterial({ color: '#29206c', emissive: '#19144e', metalness: .7, roughness: .25 }));
+  mesh.position.copy(body.position as unknown as THREE.Vector3);
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+}
+
+addWall(0, -12.2, 38, .8);
+addWall(0, 12.2, 38, .8);
+
+// Leave the center 8.4 units open on each end wall for one goal per team.
+addWall(-19.2, -8.2, .8, 7.8);
+addWall(-19.2, 8.2, .8, 7.8);
+addWall(19.2, -8.2, .8, 7.8);
+addWall(19.2, 8.2, .8, 7.8);
+
+for (const side of [-1, 1]) {
+  const postMaterial = new THREE.MeshStandardMaterial({
+    color: side < 0 ? '#48f7ff' : '#ff9d35',
+    emissive: side < 0 ? '#48f7ff' : '#ff6a00',
+    emissiveIntensity: 1.8
+  });
+  for (const z of [-4.2, 4.2]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(.18, .18, 4.5, 16), postMaterial);
+    post.position.set(side * 18.9, 2.25, z);
+    post.castShadow = true;
+    scene.add(post);
+  }
+}
+
+const goalMaterial = new THREE.MeshStandardMaterial({ color: '#48f7ff', emissive: '#48f7ff', emissiveIntensity: 1.4, transparent: true, opacity: .25, side: THREE.DoubleSide });
+const orangeGoalMaterial = new THREE.MeshStandardMaterial({ color: '#ff9d35', emissive: '#ff6a00', emissiveIntensity: 1.4, transparent: true, opacity: .25, side: THREE.DoubleSide });
+for (const side of [-1, 1]) {
+  const goal = new THREE.Mesh(new THREE.PlaneGeometry(7.5, 4), side < 0 ? goalMaterial : orangeGoalMaterial);
+  goal.position.set(side * 19.0, 2, 0);
+  goal.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+  scene.add(goal);
+  // Goal net back and crossbar keep the ball inside the physical arena.
+  addWall(side * 21.2, 0, .35, 8.4);
+  const crossbar = new THREE.Mesh(
+    new THREE.BoxGeometry(.55, .35, 8.8),
+    new THREE.MeshStandardMaterial({ color: side < 0 ? '#48f7ff' : '#ff9d35', emissive: side < 0 ? '#48f7ff' : '#ff6a00', emissiveIntensity: 1.8 })
+  );
+  crossbar.position.set(side * 19.1, 4.55, 0);
+  crossbar.castShadow = true;
+  scene.add(crossbar);
+}
+
+function makeCar(color: number): { mesh: THREE.Group; body: CANNON.Body } {
+  const mesh = new THREE.Group();
+  const paint = new THREE.MeshStandardMaterial({ color, metalness: .5, roughness: .18, emissive: color, emissiveIntensity: .14 });
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.4, .65, 4.2), paint);
+  chassis.position.y = .65;
+  chassis.castShadow = true;
+  mesh.add(chassis);
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.7, .65, 1.9), new THREE.MeshStandardMaterial({ color: '#0b1430', metalness: .8, roughness: .12 }));
+  cabin.position.set(0, 1.25, -.25);
+  cabin.castShadow = true;
+  mesh.add(cabin);
+  for (const x of [-1.05, 1.05]) {
+    for (const z of [-1.35, 1.35]) {
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(.52, .52, .38, 16), new THREE.MeshStandardMaterial({ color: '#070713', roughness: .7 }));
+      wheel.rotation.z = Math.PI / 2;
+      wheel.position.set(x, .48, z);
+      mesh.add(wheel);
+    }
+  }
+  scene.add(mesh);
+  const body = new CANNON.Body({ mass: 18, shape: new CANNON.Box(new CANNON.Vec3(1.2, .48, 2.1),), linearDamping: .12, angularDamping: .65 });
+  body.position.set(0, 1, -7);
+  world.addBody(body);
+  return { mesh, body };
+}
+
+const player = makeCar(0x48f7ff);
+const opponent = makeCar(0xff8a32);
+opponent.body.position.set(0, 1, 7);
+
+const ballBody = new CANNON.Body({
+  mass: 2.8,
+  shape: new CANNON.Sphere(1.05),
+  linearDamping: .035,
+  angularDamping: .08
+});
+ballBody.material = ballPhysicsMaterial;
+ballBody.position.set(0, 1.2, 0);
+world.addBody(ballBody);
+const ball = new THREE.Mesh(new THREE.SphereGeometry(1.05, 32, 32), new THREE.MeshStandardMaterial({ color: '#fff57a', emissive: '#ffb638', emissiveIntensity: 1.1, metalness: .18, roughness: .22 }));
+ball.castShadow = true;
+scene.add(ball);
+
+const keys = { left: false, right: false, forward: false, back: false, boost: false };
+const input = { forward: 0, turn: 0, boost: false };
+let running = false;
+let solo = true;
+let blueScore = 0;
+let orangeScore = 0;
+let matchSeconds = 300;
+let goalCooldown = 0;
+let playerStuckTime = 0;
+let botStuckTime = 0;
+let peer: Peer | undefined;
+let connection: DataConnection | undefined;
+let hostConnections: DataConnection[] = [];
+let isHost = false;
+let remoteInput = { forward: 0, turn: 0, boost: false };
+
+function bindKey(code: string, down: boolean) {
+  const key = code.toLowerCase();
+  if (code === 'ArrowLeft' || code === 'KeyA' || key === 'a') keys.left = down;
+  if (code === 'ArrowRight' || code === 'KeyD' || key === 'd') keys.right = down;
+  if (code === 'ArrowUp' || code === 'KeyW' || key === 'w') keys.forward = down;
+  if (code === 'ArrowDown' || code === 'KeyS' || key === 's') keys.back = down;
+  if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'Space' || key === ' ') keys.boost = down;
+}
+
+function clearInput() {
+  keys.left = false;
+  keys.right = false;
+  keys.forward = false;
+  keys.back = false;
+  keys.boost = false;
+}
+
+window.addEventListener('keydown', event => {
+  const code = event.code || event.key;
+  if (code === 'ArrowLeft' || code === 'ArrowRight' || code === 'ArrowUp' || code === 'ArrowDown' || code === 'KeyA' || code === 'KeyD' || code === 'KeyW' || code === 'KeyS' || code === 'Space' || code === 'ShiftLeft' || code === 'ShiftRight' || code === ' ' || code.toLowerCase() === 'w' || code.toLowerCase() === 'a' || code.toLowerCase() === 's' || code.toLowerCase() === 'd') {
+    event.preventDefault();
+  }
+  bindKey(code, true);
+}, { passive: false });
+
+window.addEventListener('keyup', event => {
+  const code = event.code || event.key;
+  bindKey(code, false);
+  if (code === ' ' || code === 'Space') keys.boost = false;
+}, { passive: false });
+
+window.addEventListener('blur', clearInput);
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearInput(); });
+window.addEventListener('pointerdown', () => window.focus(), { passive: true });
+
+function startMatch() {
+  lobby.classList.add('hidden');
+  running = true;
+  matchStatusEl.textContent = solo ? 'SOLO ARENA' : isHost ? 'HOSTED MATCH' : 'CONNECTED MATCH';
+}
+
+document.querySelector<HTMLButtonElement>('#solo-button')!.addEventListener('click', () => {
+  solo = true;
+  startMatch();
+});
+
+function randomRoomCode() {
+  return Math.random().toString(36).slice(2, 8).toUpperCase();
+}
+
+function hostMatch() {
+  solo = false;
+  isHost = true;
+  const code = randomRoomCode();
+  peer = new Peer(`neon-salvage-${code}`, { debug: 0 });
+  peer.on('open', () => {
+    const url = new URL(location.href);
+    url.searchParams.set('room', code);
+    statusEl.textContent = `ROOM ${code} — Share ${url.href}`;
+  });
+  peer.on('connection', conn => {
+    hostConnections.push(conn);
+    conn.on('open', () => { statusEl.textContent = `ROOM ${code} — Player connected`; startMatch(); });
+    conn.on('data', data => {
+      const payload = data as { type: string; input: typeof remoteInput };
+      if (payload.type === 'input') remoteInput = payload.input;
+    });
+  });
+  peer.on('error', error => { statusEl.textContent = `Connection error: ${error.type}`; });
+}
+
+function joinMatch(code: string) {
+  solo = false;
+  isHost = false;
+  peer = new Peer({ debug: 0 });
+  peer.on('open', () => {
+    connection = peer!.connect(`neon-salvage-${code}`, { reliable: true });
+    connection.on('open', () => { statusEl.textContent = 'Connected to arena'; startMatch(); });
+    connection.on('data', data => {
+      const payload = data as { type: string; ball: number[]; player: number[]; opponent: number[]; blue: number; orange: number; time: number };
+      if (payload.type !== 'snapshot') return;
+      ballBody.position.set(payload.ball[0], payload.ball[1], payload.ball[2]);
+      player.body.position.set(payload.player[0], payload.player[1], payload.player[2]);
+      opponent.body.position.set(payload.opponent[0], payload.opponent[1], payload.opponent[2]);
+      blueScore = payload.blue;
+      orangeScore = payload.orange;
+      matchSeconds = payload.time;
+    });
+  });
+  peer.on('error', error => { statusEl.textContent = `Could not join: ${error.type}`; });
+}
+
+document.querySelector<HTMLButtonElement>('#host-button')!.addEventListener('click', hostMatch);
+document.querySelector<HTMLButtonElement>('#join-button')!.addEventListener('click', () => {
+  const code = (document.querySelector<HTMLInputElement>('#room-input')!).value.trim().toUpperCase();
+  if (code) joinMatch(code);
+});
+
+const roomFromUrl = new URL(location.href).searchParams.get('room');
+if (roomFromUrl) {
+  (document.querySelector<HTMLInputElement>('#room-input')!).value = roomFromUrl.toUpperCase();
+  joinMatch(roomFromUrl.toUpperCase());
+}
+
+function resetPositions(scoringTeam: 'blue' | 'orange') {
+  if (goalCooldown > 0) return;
+  goalCooldown = 2;
+  ballBody.position.set(0, 1.2, 0);
+  ballBody.velocity.setZero();
+  ballBody.angularVelocity.setZero();
+  player.body.position.set(0, 1, -7);
+  player.body.velocity.setZero();
+  player.body.angularVelocity.setZero();
+  player.body.quaternion.set(0, 0, 0, 1);
+  opponent.body.position.set(0, 1, 7);
+  opponent.body.velocity.setZero();
+  opponent.body.angularVelocity.setZero();
+  opponent.body.quaternion.set(0, 0, 0, 1);
+  if (scoringTeam === 'blue') blueScore++; else orangeScore++;
+  blueScoreEl.textContent = String(blueScore);
+  orangeScoreEl.textContent = String(orangeScore);
+}
+
+function drive(body: CANNON.Body, steer: number, throttle: number, boost: boolean, dt: number) {
+  body.wakeUp();
+
+  const yawEuler = new CANNON.Vec3();
+  body.quaternion.toEuler(yawEuler);
+  let yaw = yawEuler.y;
+
+  if (steer !== 0) {
+    const steeringSpeed = 3.1 * (throttle === 0 ? .7 : 1);
+    yaw -= steer * steeringSpeed * dt;
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
+  }
+
+  const forward = new CANNON.Vec3(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const speed = boost ? 62 : 34;
+  const targetX = forward.x * throttle * speed;
+  const targetZ = forward.z * throttle * speed;
+  const response = 1 - Math.pow(.0008, dt);
+  body.velocity.x += (targetX - body.velocity.x) * response;
+  body.velocity.z += (targetZ - body.velocity.z) * response;
+  body.angularVelocity.set(0, 0, 0);
+
+  if (throttle === 0) {
+    body.velocity.x *= Math.pow(.88, dt * 60);
+    body.velocity.z *= Math.pow(.88, dt * 60);
+  }
+}
+
+function updateVehicle(dt: number) {
+  input.forward = (keys.forward ? 1 : 0) - (keys.back ? 1 : 0);
+  input.turn = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  input.boost = keys.boost;
+
+  if (!solo && !isHost) {
+    connection?.send({ type: 'input', input });
+  } else {
+    drive(player.body, input.turn, input.forward, input.boost, dt);
+  }
+
+  if (solo) {
+    const predictedX = THREE.MathUtils.clamp(ballBody.position.x + ballBody.velocity.x * .42, -17.5, 17.5);
+    const predictedZ = THREE.MathUtils.clamp(ballBody.position.z + ballBody.velocity.z * .42, -10.5, 10.5);
+    let targetX = predictedX + 4.2;
+    let targetZ = predictedZ;
+
+    if (predictedX < -7) {
+      targetX = THREE.MathUtils.clamp(predictedX + 6.5, -12, 12);
+      targetZ = THREE.MathUtils.clamp(predictedZ * .35, -3.8, 3.8);
+    }
+
+    const botToTargetX = targetX - opponent.body.position.x;
+    const botToTargetZ = targetZ - opponent.body.position.z;
+    const targetYaw = Math.atan2(-botToTargetX, -botToTargetZ);
+    const euler = new CANNON.Vec3();
+    opponent.body.quaternion.toEuler(euler);
+    let difference = targetYaw - euler.y;
+    difference = Math.atan2(Math.sin(difference), Math.cos(difference));
+
+    let throttle = 1;
+    if (Math.abs(difference) > 2.25) throttle = -1;
+
+    const botToBall = Math.hypot(ballBody.position.x - opponent.body.position.x, ballBody.position.z - opponent.body.position.z);
+    const boost = botToBall > 7 && Math.abs(difference) < .28;
+    drive(opponent.body, THREE.MathUtils.clamp(difference * 2.2, -1, 1), throttle, boost, dt);
+  } else if (isHost) {
+    drive(opponent.body, remoteInput.turn, remoteInput.forward, remoteInput.boost, dt);
+  }
+}
+
+function syncMeshes() {
+  player.mesh.position.copy(player.body.position as unknown as THREE.Vector3);
+  player.mesh.quaternion.copy(player.body.quaternion as unknown as THREE.Quaternion);
+  opponent.mesh.position.copy(opponent.body.position as unknown as THREE.Vector3);
+  opponent.mesh.quaternion.copy(opponent.body.quaternion as unknown as THREE.Quaternion);
+  ball.position.copy(ballBody.position as unknown as THREE.Vector3);
+  ball.quaternion.copy(ballBody.quaternion as unknown as THREE.Quaternion);
+
+  const carPosition = player.mesh.position;
+  const yawEuler = new CANNON.Vec3();
+  player.body.quaternion.toEuler(yawEuler);
+  const yaw = yawEuler.y;
+
+  // Place the camera behind the car and look ahead along its driving direction.
+  const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const desiredCamera = carPosition.clone()
+    .add(forward.clone().multiplyScalar(-12))
+    .add(new THREE.Vector3(0, 8, 0));
+  desiredCamera.x = THREE.MathUtils.clamp(desiredCamera.x, -24, 24);
+  desiredCamera.z = THREE.MathUtils.clamp(desiredCamera.z, -17, 17);
+  camera.position.lerp(desiredCamera, .12);
+  const lookAt = carPosition.clone().add(forward.multiplyScalar(7)).add(new THREE.Vector3(0, 1, 0));
+  camera.lookAt(lookAt);
+}
+
+function broadcastSnapshot() {
+  if (!isHost) return;
+  const snapshot = {
+    type: 'snapshot',
+    ball: [ballBody.position.x, ballBody.position.y, ballBody.position.z],
+    player: [player.body.position.x, player.body.position.y, player.body.position.z],
+    opponent: [opponent.body.position.x, opponent.body.position.y, opponent.body.position.z],
+    blue: blueScore,
+    orange: orangeScore,
+    time: matchSeconds
+  };
+  hostConnections.forEach(conn => conn.send(snapshot));
+}
+
+let lastTime = performance.now();
+let timerAccumulator = 0;
+let broadcastAccumulator = 0;
+
+function animate(now: number) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastTime) / 1000, .033);
+  lastTime = now;
+
+  goalCooldown = Math.max(0, goalCooldown - dt);
+
+  if (running) {
+    updateVehicle(dt);
+    world.step(1 / 60, dt, 3);
+
+    timerAccumulator += dt;
+    if (timerAccumulator >= 1) {
+      timerAccumulator -= 1;
+      matchSeconds = Math.max(0, matchSeconds - 1);
+      clockEl.textContent = `${Math.floor(matchSeconds / 60)}:${String(matchSeconds % 60).padStart(2, '0')}`;
+    }
+
+    if (goalCooldown === 0) {
+      if (ballBody.position.x < -18.2 && Math.abs(ballBody.position.z) < 4.2) resetPositions('orange');
+      if (ballBody.position.x > 18.2 && Math.abs(ballBody.position.z) < 4.2) resetPositions('blue');
+    }
+
+    // Hard arena containment prevents runaway bodies and frame crashes.
+    if (![ballBody.position.x, ballBody.position.y, ballBody.position.z].every(Number.isFinite)) {
+      ballBody.position.set(0, 1.2, 0);
+      ballBody.velocity.setZero();
+      ballBody.angularVelocity.setZero();
+    }
+    ballBody.position.x = THREE.MathUtils.clamp(ballBody.position.x, -19.1, 19.1);
+    ballBody.position.z = THREE.MathUtils.clamp(ballBody.position.z, -11.15, 11.15);
+    ballBody.position.y = THREE.MathUtils.clamp(ballBody.position.y, 1.05, 9);
+
+    if (Math.abs(ballBody.position.x) > 18.05 && Math.abs(ballBody.position.z) > 4.35) {
+      ballBody.position.x = THREE.MathUtils.clamp(ballBody.position.x, -18.05, 18.05);
+      ballBody.velocity.x *= -.35;
+    }
+    if (Math.abs(ballBody.position.z) >= 11.05) ballBody.velocity.z *= -.45;
+
+    const ballSpeed = ballBody.velocity.length();
+    if (ballSpeed > 48) ballBody.velocity.scale(48 / ballSpeed, ballBody.velocity);
+
+    if (Math.abs(player.body.position.x) > 22 || Math.abs(player.body.position.z) > 15 || player.body.position.y < -2) {
+      player.body.position.set(0, 1, -7);
+      player.body.velocity.setZero();
+      player.body.angularVelocity.setZero();
+      player.body.quaternion.set(0, 0, 0, 1);
+    }
+
+    const playerSpeed = player.body.velocity.length();
+    if ((input.forward !== 0 || input.turn !== 0 || input.boost) && playerSpeed < 1.2) playerStuckTime += dt;
+    else playerStuckTime = 0;
+
+    if (playerStuckTime > 1.5 || player.body.position.y > 3 || player.body.position.y < -1.5) {
+      player.body.position.set(0, 1, -7);
+      player.body.velocity.setZero();
+      player.body.angularVelocity.setZero();
+      player.body.quaternion.set(0, 0, 0, 1);
+      playerStuckTime = 0;
+    }
+
+    const botSpeed = opponent.body.velocity.length();
+    if (botSpeed < 1.2) botStuckTime += dt; else botStuckTime = 0;
+    if (botStuckTime > 2.5 || opponent.body.position.y > 3 || Math.abs(opponent.body.position.x) > 22 || Math.abs(opponent.body.position.z) > 15) {
+      opponent.body.position.set(0, 1, 7);
+      opponent.body.velocity.setZero();
+      opponent.body.angularVelocity.setZero();
+      opponent.body.quaternion.set(0, 0, 0, 1);
+      botStuckTime = 0;
+    }
+
+    if (matchSeconds === 0) {
+      running = false;
+      matchStatusEl.textContent = blueScore === orangeScore ? 'DRAW — KICKOFF AGAIN' : blueScore > orangeScore ? 'BLUE WINS' : 'ORANGE WINS';
+    }
+
+    broadcastAccumulator += dt;
+    if (broadcastAccumulator > .05) {
+      broadcastAccumulator = 0;
+      broadcastSnapshot();
+    }
+  }
+
+  syncMeshes();
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+}
+window.addEventListener('resize', resize);
+resize();
+requestAnimationFrame(animate);
+
+window.addEventListener('keydown', event => {
+  if (event.code === 'KeyR') {
+    player.body.position.set(0, 1, -7);
+    player.body.velocity.setZero();
+    player.body.angularVelocity.setZero();
+    player.body.quaternion.set(0, 0, 0, 1);
+  }
+});
+
+document.querySelector<HTMLButtonElement>('#reset-button')!.addEventListener('click', () => {
+  player.body.position.set(0, 1, -7);
+  player.body.velocity.setZero();
+  player.body.angularVelocity.setZero();
+  player.body.quaternion.set(0, 0, 0, 1);
+});
+
+solo = true;
+running = true;
+lobby.classList.add('hidden');
+matchStatusEl.textContent = 'SOLO ARENA';
