@@ -27,7 +27,16 @@
           <input id="room-input" maxlength="6" aria-label="Room code" placeholder="ROOM CODE" />
           <button id="join-button" type="button">JOIN</button>
         </div>
+        <button id="music-toggle" class="utility-button" type="button" aria-pressed="false">MUSIC: ON</button>
         <p id="connection-status" role="status"></p>
+      </section>
+      <button id="pause-button" type="button" aria-label="Pause match" aria-pressed="false" hidden>Ⅱ</button>
+      <section id="pause-overlay" class="panel hidden" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+        <p class="eyebrow">MATCH ON HOLD</p>
+        <h2 id="pause-title">PAUSED</h2>
+        <p class="tagline">Take a breather. The arena can wait.</p>
+        <button id="resume-button" type="button">RESUME MATCH</button>
+        <button id="pause-music-toggle" class="utility-button" type="button" aria-pressed="false">MUSIC: ON</button>
       </section>
       <div id="touch-controls" aria-label="Touch controls">
         <div class="steer-controls" aria-label="Steering">

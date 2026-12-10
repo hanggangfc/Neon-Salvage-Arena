@@ -10,6 +10,13 @@ const blueScoreEl = document.querySelector<HTMLElement>('#blue-score')!;
 const orangeScoreEl = document.querySelector<HTMLElement>('#orange-score')!;
 const clockEl = document.querySelector<HTMLElement>('#clock')!;
 const matchStatusEl = document.querySelector<HTMLElement>('#match-status')!;
+const pauseButton = document.querySelector<HTMLButtonElement>('#pause-button')!;
+const pauseOverlay = document.querySelector<HTMLElement>('#pause-overlay')!;
+const resumeButton = document.querySelector<HTMLButtonElement>('#resume-button')!;
+const musicButtons = [
+  document.querySelector<HTMLButtonElement>('#music-toggle')!,
+  document.querySelector<HTMLButtonElement>('#pause-music-toggle')!
+];
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#09051a');
@@ -153,6 +160,9 @@ const keys = { left: false, right: false, forward: false, back: false, boost: fa
 const input = { forward: 0, turn: 0, boost: false };
 let running = false;
 let solo = true;
+let paused = false;
+let localPaused = false;
+let muted = localStorage.getItem('neon-salvage-muted') === 'true';
 let blueScore = 0;
 let orangeScore = 0;
 let matchSeconds = 300;
@@ -164,6 +174,92 @@ let connection: DataConnection | undefined;
 let hostConnections: DataConnection[] = [];
 let isHost = false;
 let remoteInput = { forward: 0, turn: 0, boost: false };
+
+let audioContext: AudioContext | undefined;
+let musicGain: GainNode | undefined;
+let chordTimer = 0;
+const musicOscillators: OscillatorNode[] = [];
+const chordProgression = [
+  [110, 164.81, 220, 329.63],
+  [98, 146.83, 196, 293.66],
+  [130.81, 196, 261.63, 392],
+  [87.31, 130.81, 174.61, 261.63]
+];
+let chordIndex = 0;
+
+function prepareAmbientMusic() {
+  if (muted) return;
+  if (audioContext) {
+    void audioContext.resume();
+    return;
+  }
+  const AudioContextClass = window.AudioContext;
+  if (!AudioContextClass) return;
+
+  audioContext = new AudioContextClass();
+  const filter = audioContext.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 700;
+  musicGain = audioContext.createGain();
+  musicGain.gain.value = 0;
+  filter.connect(musicGain);
+  musicGain.connect(audioContext.destination);
+
+  const chordGains = [0.18, 0.12, 0.08, 0.045];
+  chordProgression[0].forEach((frequency, index) => {
+    const oscillator = audioContext!.createOscillator();
+    const voiceGain = audioContext!.createGain();
+    oscillator.type = index === 0 ? 'sine' : 'triangle';
+    oscillator.frequency.value = frequency;
+    voiceGain.gain.value = chordGains[index];
+    oscillator.connect(voiceGain);
+    voiceGain.connect(filter);
+    oscillator.start();
+    musicOscillators.push(oscillator);
+  });
+
+  chordTimer = window.setInterval(() => {
+    if (!audioContext || audioContext.state === 'closed') return;
+    chordIndex = (chordIndex + 1) % chordProgression.length;
+    chordProgression[chordIndex].forEach((frequency, index) => {
+      musicOscillators[index].frequency.setTargetAtTime(frequency, audioContext!.currentTime, 2.2);
+    });
+  }, 8000);
+  void audioContext.resume();
+}
+
+function startAmbientMusic() {
+  prepareAmbientMusic();
+  if (!audioContext || !musicGain) return;
+  void audioContext.resume();
+  musicGain.gain.setTargetAtTime(muted ? 0 : .055, audioContext.currentTime, .8);
+}
+
+function fadeAmbientMusic() {
+  if (audioContext && musicGain) musicGain.gain.setTargetAtTime(0, audioContext.currentTime, .5);
+}
+
+function updateMusicButtons() {
+  musicButtons.forEach(button => {
+    button.textContent = muted ? 'MUSIC: OFF' : 'MUSIC: ON';
+    button.setAttribute('aria-pressed', String(muted));
+    button.setAttribute('aria-label', muted ? 'Unmute ambient music' : 'Mute ambient music');
+  });
+}
+
+function setMuted(nextMuted: boolean) {
+  muted = nextMuted;
+  localStorage.setItem('neon-salvage-muted', String(muted));
+  updateMusicButtons();
+  if (muted) {
+    if (audioContext && musicGain) musicGain.gain.setTargetAtTime(0, audioContext.currentTime, .12);
+  } else if (running) {
+    startAmbientMusic();
+  }
+}
+
+updateMusicButtons();
+musicButtons.forEach(button => button.addEventListener('click', () => setMuted(!muted)));
 
 function bindKey(code: string, down: boolean) {
   const key = code.toLowerCase();
@@ -197,8 +293,16 @@ window.addEventListener('keyup', event => {
 }, { passive: false });
 
 window.addEventListener('blur', clearInput);
-document.addEventListener('visibilitychange', () => { if (document.hidden) clearInput(); });
-window.addEventListener('pointerdown', () => window.focus(), { passive: true });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearInput();
+    if (running && !paused && !localPaused) togglePause();
+  }
+});
+window.addEventListener('pointerdown', () => {
+  window.focus();
+  if (running) startAmbientMusic();
+}, { passive: true });
 
 function bindTouchControl(id: string, key: keyof typeof keys) {
   const button = document.querySelector<HTMLButtonElement>(`#${id}`)!;
@@ -224,10 +328,58 @@ bindTouchControl('forward-button', 'forward');
 bindTouchControl('back-button', 'back');
 bindTouchControl('boost-button', 'boost');
 
+function updatePauseUI() {
+  const isPaused = paused || localPaused;
+  pauseOverlay.classList.toggle('hidden', !isPaused);
+  pauseButton.hidden = !running;
+  pauseButton.disabled = paused && !solo && !isHost && !localPaused;
+  pauseButton.setAttribute('aria-pressed', String(isPaused));
+  pauseButton.setAttribute('aria-label', paused && !solo && !isHost ? 'Match paused by host' : isPaused ? 'Resume match' : 'Pause match');
+  pauseButton.textContent = paused && !solo && !isHost && !localPaused ? '…' : isPaused ? '▶' : 'Ⅱ';
+  if (paused && !solo && !isHost && !localPaused) {
+    resumeButton.textContent = 'WAITING FOR HOST';
+    resumeButton.disabled = true;
+  } else {
+    resumeButton.textContent = localPaused ? 'RESUME VIEW' : 'RESUME MATCH';
+    resumeButton.disabled = false;
+  }
+}
+
+function togglePause() {
+  if (!running) return;
+  if (solo || isHost) {
+    paused = !paused;
+    if (paused) remoteInput = { forward: 0, turn: 0, boost: false };
+  } else {
+    localPaused = !localPaused;
+  }
+  if (paused || localPaused) clearInput();
+  updatePauseUI();
+}
+
+pauseButton.addEventListener('click', togglePause);
+resumeButton.addEventListener('click', () => {
+  if (!running) return;
+  if (solo || isHost) paused = false;
+  else localPaused = false;
+  updatePauseUI();
+});
+
+window.addEventListener('keydown', event => {
+  if (event.code === 'Escape' || event.code === 'KeyP') {
+    event.preventDefault();
+    if (!event.repeat) togglePause();
+  }
+});
+
 function startMatch() {
   lobby.classList.add('hidden');
   running = true;
+  paused = false;
+  localPaused = false;
   matchStatusEl.textContent = solo ? 'SOLO ARENA' : isHost ? 'HOSTED MATCH' : 'CONNECTED MATCH';
+  startAmbientMusic();
+  updatePauseUI();
 }
 
 document.querySelector<HTMLButtonElement>('#solo-button')!.addEventListener('click', () => {
@@ -240,6 +392,7 @@ function randomRoomCode() {
 }
 
 function hostMatch() {
+  prepareAmbientMusic();
   solo = false;
   isHost = true;
   const code = randomRoomCode();
@@ -271,6 +424,7 @@ function hostMatch() {
 }
 
 function joinMatch(code: string) {
+  prepareAmbientMusic();
   solo = false;
   isHost = false;
   peer = new Peer({ debug: 0 });
@@ -278,7 +432,7 @@ function joinMatch(code: string) {
     connection = peer!.connect(`neon-salvage-${code}`, { reliable: true });
     connection.on('open', () => { statusEl.textContent = 'Connected to arena'; startMatch(); });
     connection.on('data', data => {
-      const payload = data as { type: string; ball: number[]; player: number[]; opponent: number[]; playerRotation: number[]; opponentRotation: number[]; blue: number; orange: number; time: number };
+      const payload = data as { type: string; ball: number[]; player: number[]; opponent: number[]; playerRotation: number[]; opponentRotation: number[]; blue: number; orange: number; time: number; paused: boolean };
       if (payload.type !== 'snapshot') return;
       ballBody.position.set(payload.ball[0], payload.ball[1], payload.ball[2]);
       player.body.position.set(payload.player[0], payload.player[1], payload.player[2]);
@@ -288,17 +442,26 @@ function joinMatch(code: string) {
       blueScore = payload.blue;
       orangeScore = payload.orange;
       matchSeconds = payload.time;
+      paused = payload.paused;
+      updatePauseUI();
       blueScoreEl.textContent = String(blueScore);
       orangeScoreEl.textContent = String(orangeScore);
       clockEl.textContent = `${Math.floor(matchSeconds / 60)}:${String(matchSeconds % 60).padStart(2, '0')}`;
       if (matchSeconds === 0) {
         running = false;
+        paused = false;
+        updatePauseUI();
+        fadeAmbientMusic();
         matchStatusEl.textContent = blueScore === orangeScore ? 'DRAW — KICKOFF AGAIN' : blueScore > orangeScore ? 'BLUE WINS' : 'ORANGE WINS';
       }
     });
     connection.on('close', () => {
       running = false;
+      paused = false;
+      localPaused = false;
       clearInput();
+      fadeAmbientMusic();
+      updatePauseUI();
       lobby.classList.remove('hidden');
       statusEl.textContent = 'Disconnected from host. Rejoin to play.';
     });
@@ -452,7 +615,8 @@ function broadcastSnapshot() {
     opponentRotation: [opponent.body.quaternion.x, opponent.body.quaternion.y, opponent.body.quaternion.z, opponent.body.quaternion.w],
     blue: blueScore,
     orange: orangeScore,
-    time: matchSeconds
+    time: matchSeconds,
+    paused
   };
   hostConnections.forEach(conn => {
     if (conn.open) conn.send(snapshot);
@@ -468,11 +632,26 @@ function animate(now: number) {
   const dt = Math.min((now - lastTime) / 1000, .033);
   lastTime = now;
 
-  goalCooldown = Math.max(0, goalCooldown - dt);
-
   if (running) {
-    updateVehicle(dt);
     const remoteClient = !solo && !isHost;
+    if (paused || localPaused) {
+      if (remoteClient && connection?.open) {
+        connection.send({ type: 'input', input: { forward: 0, turn: 0, boost: false } });
+      }
+      if (isHost) {
+        broadcastAccumulator += dt;
+        if (broadcastAccumulator > .05) {
+          broadcastAccumulator = 0;
+          broadcastSnapshot();
+        }
+      }
+      syncMeshes();
+      renderer.render(scene, camera);
+      return;
+    }
+
+    goalCooldown = Math.max(0, goalCooldown - dt);
+    updateVehicle(dt);
     if (!remoteClient) world.step(1 / 60, dt, 3);
 
     if (remoteClient) {
@@ -544,6 +723,10 @@ function animate(now: number) {
 
     if (matchSeconds === 0) {
       running = false;
+      paused = false;
+      localPaused = false;
+      updatePauseUI();
+      fadeAmbientMusic();
       matchStatusEl.textContent = blueScore === orangeScore ? 'DRAW — KICKOFF AGAIN' : blueScore > orangeScore ? 'BLUE WINS' : 'ORANGE WINS';
     }
 
