@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "neon-salvage-relay",
+  "main": "server/cloudflare-worker.js",
+  "compatibility_date": "2026-12-12",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "PartyRoom" }]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PartyRoom"] }
+  ]
+}

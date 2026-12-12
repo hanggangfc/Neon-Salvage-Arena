@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "multiplayer": "node server/multiplayer.js",
+    "relay:deploy": "wrangler deploy",
+    "relay:check": "wrangler deploy --dry-run",
     "test": "node --test",
     "build": "tsc && vite build",
     "preview": "vite preview --host 0.0.0.0"
@@ -20,6 +22,7 @@
     "@types/ws": "^8.18.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.5",
-    "vite-plugin-pwa": "^0.21.1"
+    "vite-plugin-pwa": "^0.21.1",
+    "wrangler": "^4.173.1"
   }
 }

@@ -35,9 +35,15 @@ npm run preview
 
 Online matches are relayed through this project's WebSocket game server, avoiding browser-to-browser NAT/firewall restrictions and public PeerJS signaling. The server is included at `server/multiplayer.js`; for local play, run `npm run multiplayer` and `npm run dev` in separate terminals. The client retries transient startup failures, throttles control packets, and smooths snapshots. `npm test` exercises four-player rooms, team slots, rejoining, and malformed packets.
 
-### Deploy online multiplayer
+### Deploy online multiplayer without a card
 
-GitHub Pages only hosts the game files; it cannot run the multiplayer server. Deploy the included Render service using `render.yaml` (Render dashboard → New → Blueprint → select this repository). Copy the server's HTTPS service URL and set a GitHub repository variable named `GAME_SERVER_URL` to its **WebSocket URL** (for example, `wss://your-service.onrender.com`). The Pages workflow now fails fast if this variable is missing or is not a `wss://` URL. Push/re-run the Pages deployment after setting the variable. Use a paid always-on service for faster room startup; Render's free service may sleep and take time to wake. The host must keep the game tab open. No internet service can guarantee 100% uptime, but relaying traffic through the game server removes the direct WebRTC/NAT failure mode.
+GitHub Pages only hosts the game files; it cannot run the multiplayer service. The relay has both a local Node server and a Cloudflare Worker + Durable Objects version. Cloudflare lists Durable Objects on its Free plan with daily usage limits, so you can use the relay without adding a payment card; usage over free limits will be rejected until limits reset.
+
+1. Sign in/create a free Cloudflare account, open **Workers & Pages → Create application → Import a repository**, and select this GitHub repository. Cloudflare detects `wrangler.jsonc`; use `npm ci` as the build command and `npm run relay:deploy` as the deploy command. The first deployment provisions the SQLite-backed `PartyRoom` Durable Object.
+2. Copy the new Worker URL, such as `https://neon-salvage-relay.<your-account>.workers.dev`, and use its `wss://` form as the GitHub repository variable `GAME_SERVER_URL` (**Settings → Secrets and variables → Actions → Variables**).
+3. Rerun **Deploy Neon Salvage to GitHub Pages**. The workflow verifies the secure relay URL and embeds it in the game build.
+
+For local development, run `npm run multiplayer` and `npm run dev` in separate terminals. Run `npm run relay:check` to validate the Cloudflare Worker bundle. The host must keep the game tab open. No internet service can guarantee 100% uptime, but the relay avoids browser-to-browser NAT/firewall failures.
 
 ## GitHub Pages
 

@@ -111,8 +111,9 @@ export class RoomPeer {
   private connectionAttempts = 0;
   private retryTimer?: number;
   private requestedRoomId?: string;
+  private joinSent = false;
 
-  constructor(private readonly roomPeerId?: string) {
+  constructor(private readonly roomPeerId?: string, private readonly guestRoomId?: string) {
     if (!relayUrl) {
       queueMicrotask(() => this.events.emit('error', { type: 'server-not-configured' }));
       return;
@@ -136,8 +137,9 @@ export class RoomPeer {
     this.guestConnection = new RelayConnection(packet => this.send(packet), () => this.socket?.close());
     if (!this.socket || this.socket.readyState === WebSocket.CLOSED) {
       queueMicrotask(() => this.guestConnection?.fail('relay-unreachable'));
-    } else if (this.socket.readyState === WebSocket.OPEN) {
+    } else if (this.socket.readyState === WebSocket.OPEN && !this.joinSent) {
       this.send({ type: 'join', roomId: roomPeerId });
+      this.joinSent = true;
     }
     return this.guestConnection;
   }
@@ -151,11 +153,30 @@ export class RoomPeer {
   private openSocket() {
     if (this.destroyed) return;
     try {
-      this.socket = new WebSocket(relayUrl);
+      const wsUrl = new URL(relayUrl);
+      if (this.roomPeerId) {
+        wsUrl.searchParams.set('roomId', this.roomPeerId);
+        wsUrl.searchParams.set('role', 'host');
+      } else if (this.guestRoomId) {
+        wsUrl.searchParams.set('roomId', this.guestRoomId);
+        wsUrl.searchParams.set('role', 'guest');
+      }
+      this.socket = new WebSocket(wsUrl.toString());
       this.socket.addEventListener('open', () => {
-        if (this.roomPeerId) this.send({ type: 'create', roomId: this.roomPeerId });
-        else if (this.requestedRoomId) this.send({ type: 'join', roomId: this.requestedRoomId });
-        else this.openGuestPeer();
+        if (this.roomPeerId) {
+          this.send({ type: 'create', roomId: this.roomPeerId });
+        } else if (this.guestRoomId) {
+          this.send({ type: 'join', roomId: this.guestRoomId });
+          this.requestedRoomId = this.guestRoomId;
+          this.joinSent = true;
+          this.openGuestPeer();
+        } else if (this.requestedRoomId) {
+          this.send({ type: 'join', roomId: this.requestedRoomId });
+          this.joinSent = true;
+          this.openGuestPeer();
+        } else {
+          this.openGuestPeer();
+        }
       });
       this.socket.addEventListener('message', event => this.handleMessage(event.data));
       this.socket.addEventListener('close', () => this.handleSocketClose());

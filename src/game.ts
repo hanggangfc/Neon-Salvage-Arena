@@ -826,7 +826,7 @@ function joinMatch(code: string) {
     updateRoomLobby();
     statusEl.textContent = message;
   };
-  peer = new RoomPeer();
+  peer = new RoomPeer(undefined, `neon-salvage-${code}`);
   connectionTimeout = window.setTimeout(() => {
     failJoin('Could not reach the multiplayer server after several retries. Check the server and try again.');
   }, 90000);
