@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#09051a" />
     <meta name="description" content="Neon Salvage — a 3D neon car-soccer arena." />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
@@ -12,25 +12,58 @@
     <main id="app">
       <div id="arena" aria-label="3D Neon Salvage arena"></div>
       <section id="hud">
-        <div class="team blue"><span>BLUE</span><strong id="blue-score">0</strong></div>
+        <div class="team blue"><span id="blue-player-label">BLUE</span><strong id="blue-score">0</strong></div>
         <div class="match"><span id="match-status">SOLO ARENA</span><strong id="clock">5:00</strong></div>
-        <div class="team orange"><strong id="orange-score">0</strong><span>ORANGE</span></div>
+        <div class="team orange"><strong id="orange-score">0</strong><span id="orange-player-label">ORANGE</span></div>
       </section>
       <section id="lobby" class="panel">
         <p class="eyebrow">ONLINE CAR-SOCCER</p>
         <h1>NEON<br />SALVAGE</h1>
         <p class="tagline">Drive. Boost. Score.</p>
+        <label id="player-name-row" class="name-row" for="player-name">
+          <span>YOUR PLAYER NAME</span>
+          <input id="player-name" type="text" maxlength="16" autocomplete="nickname" value="Player" />
+        </label>
         <button id="solo-button" type="button">SOLO MATCH</button>
         <div class="divider"><span>OR</span></div>
         <button id="host-button" type="button">HOST ONLINE</button>
         <div class="join-row">
-          <input id="room-input" maxlength="6" aria-label="Room code" placeholder="ROOM CODE" />
+          <input id="room-input" maxlength="8" aria-label="Room code" placeholder="ROOM CODE" autocomplete="one-time-code" />
           <button id="join-button" type="button">JOIN</button>
         </div>
+        <section id="room-lobby" class="room-lobby" hidden aria-label="Online room lobby">
+          <p id="room-title" class="room-title">ROOM</p>
+          <button id="copy-room-link" class="utility-button" type="button">COPY INVITE LINK</button>
+          <div class="lobby-columns">
+            <div class="lobby-card">
+              <h2>PARTY <span id="player-count">1/4</span></h2>
+              <ol id="player-list" aria-live="polite"></ol>
+            </div>
+            <div class="lobby-card settings-card">
+              <h2>ROOM SETTINGS</h2>
+              <label for="game-duration">MATCH LENGTH</label>
+              <select id="game-duration">
+                <option value="2">2 minutes</option>
+                <option value="3">3 minutes</option>
+                <option value="5" selected>5 minutes</option>
+                <option value="10">10 minutes</option>
+                <option value="15">15 minutes</option>
+              </select>
+              <p>Only the host can change settings. Four players split into 2v2 teams.</p>
+            </div>
+          </div>
+          <button id="start-online-button" type="button" disabled>WAITING FOR FRIENDS</button>
+        </section>
         <button id="music-toggle" class="utility-button" type="button" aria-pressed="false">LOFI: ON</button>
         <p id="connection-status" role="status"></p>
       </section>
       <button id="pause-button" type="button" aria-label="Pause match" aria-pressed="false" hidden>Ⅱ</button>
+      <section id="end-overlay" class="panel hidden" role="dialog" aria-modal="true" aria-labelledby="end-title">
+        <p class="eyebrow">FINAL SCORE</p>
+        <h2 id="end-title">MATCH OVER</h2>
+        <p id="end-score" class="tagline">0 — 0</p>
+        <button id="return-to-lobby" type="button">RETURN TO ROOM</button>
+      </section>
       <section id="pause-overlay" class="panel hidden" role="dialog" aria-modal="true" aria-labelledby="pause-title">
         <p class="eyebrow">MATCH ON HOLD</p>
         <h2 id="pause-title">PAUSED</h2>

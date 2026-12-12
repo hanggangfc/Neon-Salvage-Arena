@@ -24,7 +24,17 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      - name: Validate multiplayer relay URL
+        run: |
+          case "$VITE_MULTIPLAYER_SERVER_URL" in
+            wss://*) ;;
+            *) echo "::error::Set the GAME_SERVER_URL repository variable to the deployed wss:// multiplayer relay URL."; exit 1 ;;
+          esac
+        env:
+          VITE_MULTIPLAYER_SERVER_URL: ${{ vars.GAME_SERVER_URL }}
       - run: npm run build
+        env:
+          VITE_MULTIPLAYER_SERVER_URL: ${{ vars.GAME_SERVER_URL }}
       - uses: actions/configure-pages@v5
         with:
           enablement: true

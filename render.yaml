@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: neon-salvage-relay
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm run multiplayer
+    healthCheckPath: /health
+    autoDeploy: true

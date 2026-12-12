@@ -1,18 +1,32 @@
 import './style.css';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import Peer, { type DataConnection } from 'peerjs';
+import { RoomPeer, type RoomConnection } from './room-transport';
 
 const arena = document.querySelector<HTMLDivElement>('#arena')!;
+const app = document.querySelector<HTMLElement>('#app')!;
 const lobby = document.querySelector<HTMLElement>('#lobby')!;
 const statusEl = document.querySelector<HTMLElement>('#connection-status')!;
+const playerNameInput = document.querySelector<HTMLInputElement>('#player-name')!;
+const roomLobby = document.querySelector<HTMLElement>('#room-lobby')!;
+const playerList = document.querySelector<HTMLOListElement>('#player-list')!;
+const playerCountEl = document.querySelector<HTMLElement>('#player-count')!;
+const roomTitleEl = document.querySelector<HTMLElement>('#room-title')!;
+const durationSelect = document.querySelector<HTMLSelectElement>('#game-duration')!;
+const startOnlineButton = document.querySelector<HTMLButtonElement>('#start-online-button')!;
 const blueScoreEl = document.querySelector<HTMLElement>('#blue-score')!;
 const orangeScoreEl = document.querySelector<HTMLElement>('#orange-score')!;
+const bluePlayerLabel = document.querySelector<HTMLElement>('#blue-player-label')!;
+const orangePlayerLabel = document.querySelector<HTMLElement>('#orange-player-label')!;
 const clockEl = document.querySelector<HTMLElement>('#clock')!;
 const matchStatusEl = document.querySelector<HTMLElement>('#match-status')!;
 const pauseButton = document.querySelector<HTMLButtonElement>('#pause-button')!;
 const pauseOverlay = document.querySelector<HTMLElement>('#pause-overlay')!;
 const resumeButton = document.querySelector<HTMLButtonElement>('#resume-button')!;
+const endOverlay = document.querySelector<HTMLElement>('#end-overlay')!;
+const endTitle = document.querySelector<HTMLElement>('#end-title')!;
+const endScore = document.querySelector<HTMLElement>('#end-score')!;
+const returnToLobbyButton = document.querySelector<HTMLButtonElement>('#return-to-lobby')!;
 const musicButtons = [
   document.querySelector<HTMLButtonElement>('#music-toggle')!,
   document.querySelector<HTMLButtonElement>('#pause-music-toggle')!
@@ -142,6 +156,16 @@ function makeCar(color: number): { mesh: THREE.Group; body: CANNON.Body } {
 const player = makeCar(0x48f7ff);
 const opponent = makeCar(0xff8a32);
 opponent.body.position.set(0, 1, 7);
+const blueTeammate = makeCar(0x257dff);
+const orangeTeammate = makeCar(0xffb35c);
+blueTeammate.mesh.visible = false;
+blueTeammate.body.collisionResponse = false;
+orangeTeammate.mesh.visible = false;
+orangeTeammate.body.collisionResponse = false;
+const cars = [player, blueTeammate, opponent, orangeTeammate];
+const carSpawnPositions: Array<[number, number, number]> = [[0, 1, -7], [-4, 1, -7], [0, 1, 7], [4, 1, 7]];
+const activeSlots = [true, false, true, false];
+const stuckTimes = [0, 0, 0, 0];
 
 const ballBody = new CANNON.Body({
   mass: 2.8,
@@ -158,6 +182,8 @@ scene.add(ball);
 
 const keys = { left: false, right: false, forward: false, back: false, boost: false };
 const input = { forward: 0, turn: 0, boost: false };
+let lastInputSentAt = 0;
+let receivedSnapshots: Array<{ receivedAt: number; ball: number[]; cars: Array<{ position: number[]; rotation: number[] }> }> = [];
 let running = false;
 let solo = true;
 let paused = false;
@@ -167,13 +193,19 @@ let blueScore = 0;
 let orangeScore = 0;
 let matchSeconds = 300;
 let goalCooldown = 0;
-let playerStuckTime = 0;
-let botStuckTime = 0;
-let peer: Peer | undefined;
-let connection: DataConnection | undefined;
-let hostConnections: DataConnection[] = [];
+let peer: RoomPeer | undefined;
+let connection: RoomConnection | undefined;
+let hostConnections: RoomConnection[] = [];
 let isHost = false;
-let remoteInput = { forward: 0, turn: 0, boost: false };
+const remoteInputs = Array.from({ length: 4 }, () => ({ forward: 0, turn: 0, boost: false }));
+let localSlot = 0;
+let roomCode = '';
+let roomHostName = 'Host';
+let roomPlayers: Array<{ slot: number; name: string }> = [];
+let matchDurationMinutes = 5;
+let localPlayerName = localStorage.getItem('neon-salvage-player-name') || 'Player';
+
+playerNameInput.value = localPlayerName;
 
 let audioContext: AudioContext | undefined;
 let musicGain: GainNode | undefined;
@@ -372,7 +404,15 @@ function clearInput() {
   keys.boost = false;
 }
 
+function isTextEntryTarget(target: EventTarget | null) {
+  return target instanceof HTMLElement && (
+    target.isContentEditable || target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement
+  );
+}
+
 window.addEventListener('keydown', event => {
+  if (isTextEntryTarget(event.target)) return;
   const code = event.code || event.key;
   if (code === 'ArrowLeft' || code === 'ArrowRight' || code === 'ArrowUp' || code === 'ArrowDown' || code === 'KeyA' || code === 'KeyD' || code === 'KeyW' || code === 'KeyS' || code === 'Space' || code === 'ShiftLeft' || code === 'ShiftRight' || code === ' ' || code.toLowerCase() === 'w' || code.toLowerCase() === 'a' || code.toLowerCase() === 's' || code.toLowerCase() === 'd') {
     event.preventDefault();
@@ -381,6 +421,7 @@ window.addEventListener('keydown', event => {
 }, { passive: false });
 
 window.addEventListener('keyup', event => {
+  if (isTextEntryTarget(event.target)) return;
   const code = event.code || event.key;
   bindKey(code, false);
   if (code === ' ' || code === 'Space') keys.boost = false;
@@ -443,13 +484,56 @@ function togglePause() {
   if (!running) return;
   if (solo || isHost) {
     paused = !paused;
-    if (paused) remoteInput = { forward: 0, turn: 0, boost: false };
+    if (paused) remoteInputs.forEach(remote => { remote.forward = 0; remote.turn = 0; remote.boost = false; });
   } else {
     localPaused = !localPaused;
   }
   if (paused || localPaused) clearInput();
   updatePauseUI();
 }
+
+function showMatchEnd() {
+  running = false;
+  paused = false;
+  localPaused = false;
+  app.classList.remove('in-match');
+  endOverlay.classList.remove('hidden');
+  endTitle.textContent = blueScore === orangeScore ? 'IT’S A DRAW' : blueScore > orangeScore ? 'BLUE WINS' : 'ORANGE WINS';
+  endScore.textContent = `${blueScore} — ${orangeScore}`;
+  returnToLobbyButton.disabled = !solo && !isHost;
+  returnToLobbyButton.textContent = solo ? 'PLAY AGAIN' : isHost ? 'RETURN TO ROOM' : 'WAIT FOR HOST';
+  fadeAmbientMusic();
+  updatePauseUI();
+}
+
+returnToLobbyButton.addEventListener('click', () => {
+  if (solo) {
+    blueScore = 0;
+    orangeScore = 0;
+    matchSeconds = 300;
+    timerAccumulator = 0;
+    blueScoreEl.textContent = '0';
+    orangeScoreEl.textContent = '0';
+    clockEl.textContent = '5:00';
+    ballBody.position.set(0, 1.2, 0);
+    ballBody.velocity.setZero();
+    ballBody.angularVelocity.setZero();
+    resetCar(0);
+    resetCar(2);
+    startMatch();
+    return;
+  }
+  if (!isHost || !running && endOverlay.classList.contains('hidden')) return;
+  running = false;
+  paused = false;
+  localPaused = false;
+  app.classList.remove('in-match');
+  endOverlay.classList.add('hidden');
+  lobby.classList.remove('hidden');
+  matchStatusEl.textContent = 'ROOM LOBBY';
+  hostConnections.forEach(conn => { if (conn.open) conn.send({ type: 'lobby-reset' }); });
+  updatePauseUI();
+});
 
 pauseButton.addEventListener('click', togglePause);
 resumeButton.addEventListener('click', () => {
@@ -460,6 +544,7 @@ resumeButton.addEventListener('click', () => {
 });
 
 window.addEventListener('keydown', event => {
+  if (isTextEntryTarget(event.target)) return;
   if (event.code === 'Escape' || event.code === 'KeyP') {
     event.preventDefault();
     if (!event.repeat) togglePause();
@@ -468,6 +553,8 @@ window.addEventListener('keydown', event => {
 
 function startMatch() {
   lobby.classList.add('hidden');
+  app.classList.add('in-match');
+  endOverlay.classList.add('hidden');
   running = true;
   paused = false;
   localPaused = false;
@@ -478,78 +565,363 @@ function startMatch() {
 
 document.querySelector<HTMLButtonElement>('#solo-button')!.addEventListener('click', () => {
   solo = true;
+  setActivePlayers([{ slot: 0, name: 'BLUE' }, { slot: 2, name: 'ORANGE' }]);
   startMatch();
 });
 
+const roomCodeAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+let roomInviteLink = '';
+let connectionTimeout: number | undefined;
+
 function randomRoomCode() {
-  return Math.random().toString(36).slice(2, 8).toUpperCase();
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return Array.from(bytes, byte => roomCodeAlphabet[byte & 31]).join('');
 }
+
+function sanitizePlayerName(name: unknown) {
+  if (typeof name !== 'string') return 'Player';
+  return name.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 16) || 'Player';
+}
+
+function readLocalPlayerName() {
+  localPlayerName = sanitizePlayerName(playerNameInput.value);
+  playerNameInput.value = localPlayerName;
+  localStorage.setItem('neon-salvage-player-name', localPlayerName);
+  return localPlayerName;
+}
+
+function setActivePlayers(players: Array<{ slot: number; name: string }>) {
+  const previouslyActive = activeSlots.slice();
+  activeSlots.fill(false);
+  players.forEach(({ slot }) => {
+    if (slot >= 0 && slot < cars.length) activeSlots[slot] = true;
+  });
+  if (solo) {
+    activeSlots[0] = true;
+    activeSlots[2] = true;
+  }
+  cars.forEach((car, slot) => {
+    car.mesh.visible = activeSlots[slot];
+    car.body.collisionResponse = activeSlots[slot];
+    if (activeSlots[slot] && !previouslyActive[slot]) {
+      resetCar(slot);
+    } else if (!activeSlots[slot]) {
+      car.body.velocity.setZero();
+      car.body.angularVelocity.setZero();
+      car.body.position.set(0, -100, 0);
+      car.body.sleep();
+    }
+  });
+  if (isHost) localSlot = 0;
+  else if (connection?.playerSlot !== undefined) localSlot = connection.playerSlot;
+
+  const blueNames = players.filter(player => player.slot < 2).map(player => player.name);
+  const orangeNames = players.filter(player => player.slot >= 2).map(player => player.name);
+  bluePlayerLabel.textContent = blueNames.join(' + ') || 'BLUE';
+  orangePlayerLabel.textContent = orangeNames.join(' + ') || 'ORANGE';
+}
+
+function updateRoomLobby() {
+  lobby.classList.toggle('room-active', Boolean(roomCode));
+  roomLobby.hidden = !roomCode;
+  if (!roomCode) {
+    bluePlayerLabel.textContent = 'BLUE';
+    orangePlayerLabel.textContent = 'ORANGE';
+    return;
+  }
+
+  setActivePlayers(roomPlayers);
+  roomTitleEl.textContent = `${isHost ? 'HOST ROOM' : 'JOINED ROOM'} · ${roomCode}`;
+  durationSelect.value = String(matchDurationMinutes);
+  durationSelect.disabled = !isHost;
+  startOnlineButton.hidden = !isHost;
+  startOnlineButton.disabled = roomPlayers.length < 2 || hostConnections.filter(conn => conn.open).length < roomPlayers.length - 1;
+  startOnlineButton.textContent = startOnlineButton.disabled ? 'WAITING FOR FRIENDS' : 'START MATCH';
+  document.querySelector<HTMLButtonElement>('#copy-room-link')!.hidden = !isHost || !roomInviteLink;
+
+  const rows: Array<{ name: string; tag: string; className: string }> = roomPlayers
+    .slice()
+    .sort((a, b) => a.slot - b.slot)
+    .map(player => ({
+      name: player.name,
+      tag: player.slot === 0 ? 'HOST' : !isHost && player.slot === localSlot ? 'YOU' : 'PLAYER',
+      className: player.slot < 2 ? 'host-player' : 'guest-player'
+    }));
+  playerList.replaceChildren();
+  for (const row of rows) {
+    const item = document.createElement('li');
+    item.className = row.className;
+    const name = document.createElement('span');
+    name.textContent = row.name;
+    const role = document.createElement('span');
+    role.textContent = row.tag;
+    item.append(name, role);
+    playerList.append(item);
+  }
+  for (let waitingIndex = roomPlayers.length; waitingIndex < 4; waitingIndex++) {
+    const waiting = document.createElement('li');
+    waiting.className = 'waiting-player';
+    waiting.textContent = 'Waiting for a friend…';
+    playerList.append(waiting);
+  }
+  playerCountEl.textContent = `${roomPlayers.length}/4`;
+}
+
+function sendLobbyState() {
+  const lobbyState = {
+    type: 'lobby-state', players: roomPlayers, durationMinutes: matchDurationMinutes
+  };
+  hostConnections.forEach(activeConnection => {
+    if (activeConnection.open) activeConnection.send(lobbyState);
+  });
+}
+
+playerNameInput.addEventListener('change', readLocalPlayerName);
 
 function hostMatch() {
   prepareAmbientMusic();
   solo = false;
   isHost = true;
-  const code = randomRoomCode();
-  peer = new Peer(`neon-salvage-${code}`, { debug: 0 });
+  hostConnections = [];
+  connection = undefined;
+  roomCode = randomRoomCode();
+  roomInviteLink = '';
+  roomHostName = readLocalPlayerName();
+  roomPlayers = [{ slot: 0, name: roomHostName }];
+  remoteInputs.forEach(remote => { remote.forward = 0; remote.turn = 0; remote.boost = false; });
+  matchDurationMinutes = Number(durationSelect.value) || 5;
+  const code = roomCode;
+  let hostFailed = false;
+  statusEl.textContent = 'Creating your room…';
+  playerNameInput.disabled = true;
+  document.querySelector<HTMLButtonElement>('#host-button')!.disabled = true;
+  document.querySelector<HTMLButtonElement>('#copy-room-link')!.hidden = true;
+  updateRoomLobby();
+  peer = new RoomPeer(`neon-salvage-${code}`);
+  connectionTimeout = window.setTimeout(() => {
+    hostFailed = true;
+    peer?.destroy();
+    document.querySelector<HTMLButtonElement>('#host-button')!.disabled = false;
+    playerNameInput.disabled = false;
+    roomCode = '';
+    updateRoomLobby();
+    statusEl.textContent = 'Could not reach the room service. Check your internet connection and try again.';
+  }, 90000);
   peer.on('open', () => {
-    const url = new URL(location.href);
+    if (hostFailed) return;
+    if (connectionTimeout) window.clearTimeout(connectionTimeout);
+    const url = new URL(location.pathname, location.origin);
     url.searchParams.set('room', code);
-    statusEl.textContent = `ROOM ${code} — Share ${url.href}`;
+    roomInviteLink = url.href;
+    document.querySelector<HTMLButtonElement>('#copy-room-link')!.hidden = false;
+    statusEl.textContent = `ROOM CODE: ${code} — Share the invite link or code. Friends need the published HTTPS game URL.`;
+    updateRoomLobby();
   });
   peer.on('connection', conn => {
-    if (hostConnections.some(active => active.open)) {
+    if (hostConnections.length >= 3 || conn.playerSlot === undefined) {
       conn.close();
       statusEl.textContent = `ROOM ${code} — Room is full`;
       return;
     }
     hostConnections.push(conn);
-    conn.on('open', () => { statusEl.textContent = `ROOM ${code} — Player connected`; startMatch(); });
+    conn.on('open', () => {
+      statusEl.textContent = `ROOM ${code} — Player ${roomPlayers.length + 1} connected; waiting for their name…`;
+      sendLobbyState();
+      updateRoomLobby();
+    });
     conn.on('close', () => {
       hostConnections = hostConnections.filter(active => active !== conn);
-      remoteInput = { forward: 0, turn: 0, boost: false };
-      statusEl.textContent = `ROOM ${code} — Player disconnected`;
+      const slot = conn.playerSlot;
+      if (slot !== undefined) {
+        roomPlayers = roomPlayers.filter(player => player.slot !== slot);
+        remoteInputs[slot] = { forward: 0, turn: 0, boost: false };
+      }
+      statusEl.textContent = `ROOM ${code} — A player disconnected. The party slot is open again.`;
+      updateRoomLobby();
+      sendLobbyState();
     });
+    conn.on('error', error => { statusEl.textContent = `Player connection failed: ${error.type}. Try joining again.`; });
     conn.on('data', data => {
-      const payload = data as { type: string; input: typeof remoteInput };
-      if (payload.type === 'input') remoteInput = payload.input;
+      const payload = data as { type?: string; name?: string; input?: typeof remoteInputs[number] };
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+      const slot = conn.playerSlot;
+      if (slot === undefined) return;
+      if (payload.type === 'hello') {
+        roomPlayers = roomPlayers.filter(player => player.slot !== slot);
+        roomPlayers.push({ slot, name: sanitizePlayerName(payload.name) });
+        statusEl.textContent = `ROOM ${code} — ${sanitizePlayerName(payload.name)} joined the party`;
+        updateRoomLobby();
+        sendLobbyState();
+        if (running) {
+          conn.send({ type: 'match-start', minutes: matchDurationMinutes });
+          broadcastSnapshot();
+        }
+      } else if (payload.type === 'input' && payload.input) {
+        remoteInputs[slot] = {
+          forward: THREE.MathUtils.clamp(Number(payload.input.forward) || 0, -1, 1),
+          turn: THREE.MathUtils.clamp(Number(payload.input.turn) || 0, -1, 1),
+          boost: Boolean(payload.input.boost)
+        };
+      } else if (payload.type === 'reset' && running && !paused) {
+        resetCar(slot);
+      }
     });
   });
-  peer.on('error', error => { statusEl.textContent = `Connection error: ${error.type}`; });
+  peer.on('disconnected', () => {
+    running = false;
+    paused = false;
+    localPaused = false;
+    clearInput();
+    fadeAmbientMusic();
+    hostConnections = [];
+    roomPlayers = [];
+    roomCode = '';
+    roomInviteLink = '';
+    playerNameInput.disabled = false;
+    updatePauseUI();
+    lobby.classList.remove('hidden');
+    updateRoomLobby();
+    statusEl.textContent = `ROOM ${code} — Multiplayer server connection lost. Create a new room to continue.`;
+    document.querySelector<HTMLButtonElement>('#host-button')!.disabled = false;
+  });
+  peer.on('error', error => {
+    if (connectionTimeout) window.clearTimeout(connectionTimeout);
+    peer?.destroy();
+    statusEl.textContent = error.type === 'server-not-configured'
+      ? 'Online server is not configured for this build. Deploy server/multiplayer.js and set GAME_SERVER_URL in GitHub repository variables.'
+      : `Could not create room (${error.type}). Check the multiplayer server and try again.`;
+    document.querySelector<HTMLButtonElement>('#host-button')!.disabled = false;
+    playerNameInput.disabled = false;
+    roomCode = '';
+    updateRoomLobby();
+  });
 }
 
 function joinMatch(code: string) {
+  if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) {
+    statusEl.textContent = 'Enter the 8-character room code from the host.';
+    return;
+  }
   prepareAmbientMusic();
   solo = false;
   isHost = false;
-  peer = new Peer({ debug: 0 });
+  roomCode = code;
+  roomHostName = 'Host';
+  roomPlayers = [{ slot: 0, name: roomHostName }];
+  readLocalPlayerName();
+  playerNameInput.disabled = true;
+  updateRoomLobby();
+  statusEl.textContent = `Connecting to room ${code}…`;
+  document.querySelector<HTMLButtonElement>('#join-button')!.disabled = true;
+  let failed = false;
+  const failJoin = (message: string) => {
+    if (failed) return;
+    failed = true;
+    if (connectionTimeout) window.clearTimeout(connectionTimeout);
+    document.querySelector<HTMLButtonElement>('#join-button')!.disabled = false;
+    connection?.close();
+    peer?.destroy();
+    roomCode = '';
+    playerNameInput.disabled = false;
+    updateRoomLobby();
+    statusEl.textContent = message;
+  };
+  peer = new RoomPeer();
+  connectionTimeout = window.setTimeout(() => {
+    failJoin('Could not reach the multiplayer server after several retries. Check the server and try again.');
+  }, 90000);
   peer.on('open', () => {
+    if (connectionTimeout) window.clearTimeout(connectionTimeout);
     connection = peer!.connect(`neon-salvage-${code}`, { reliable: true });
-    connection.on('open', () => { statusEl.textContent = 'Connected to arena'; startMatch(); });
+    connectionTimeout = window.setTimeout(() => {
+      failJoin('Could not reach that room. Check the code, ask the host to keep the room open, and retry.');
+    }, 90000);
+    connection.on('open', () => {
+      if (connectionTimeout) window.clearTimeout(connectionTimeout);
+      localSlot = connection!.playerSlot ?? 2;
+      document.querySelector<HTMLButtonElement>('#join-button')!.disabled = false;
+      connection!.send({ type: 'hello', name: localPlayerName });
+      statusEl.textContent = 'Connected to the room — waiting for the host to start';
+      updateRoomLobby();
+    });
     connection.on('data', data => {
-      const payload = data as { type: string; ball: number[]; player: number[]; opponent: number[]; playerRotation: number[]; opponentRotation: number[]; blue: number; orange: number; time: number; paused: boolean };
-      if (payload.type !== 'snapshot') return;
-      ballBody.position.set(payload.ball[0], payload.ball[1], payload.ball[2]);
-      player.body.position.set(payload.player[0], payload.player[1], payload.player[2]);
-      opponent.body.position.set(payload.opponent[0], payload.opponent[1], payload.opponent[2]);
-      player.body.quaternion.set(payload.playerRotation[0], payload.playerRotation[1], payload.playerRotation[2], payload.playerRotation[3]);
-      opponent.body.quaternion.set(payload.opponentRotation[0], payload.opponentRotation[1], payload.opponentRotation[2], payload.opponentRotation[3]);
-      blueScore = payload.blue;
-      orangeScore = payload.orange;
-      matchSeconds = payload.time;
-      paused = payload.paused;
+      const payload = data as {
+        type?: string;
+        players?: Array<{ slot: number; name: string }>;
+        durationMinutes?: number;
+        ball?: number[];
+        cars?: Array<{ position: number[]; rotation: number[] }>;
+        activeSlots?: number[];
+        blue?: number;
+        orange?: number;
+        time?: number;
+        paused?: boolean;
+        minutes?: number;
+      };
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+      if (payload.type === 'lobby-state') {
+        roomPlayers = (Array.isArray(payload.players) ? payload.players : []).filter(player => player && typeof player === 'object').map(player => ({
+          slot: player.slot,
+          name: sanitizePlayerName(player.name)
+        }));
+        if (!roomPlayers.some(player => player.slot === 0)) roomPlayers.unshift({ slot: 0, name: 'Host' });
+        matchDurationMinutes = Math.min(15, Math.max(2, Number(payload.durationMinutes) || 5));
+        updateRoomLobby();
+        return;
+      }
+      if (payload.type === 'lobby-reset') {
+        running = false;
+        paused = false;
+        localPaused = false;
+        receivedSnapshots = [];
+        clearInput();
+        fadeAmbientMusic();
+        app.classList.remove('in-match');
+        lobby.classList.remove('hidden');
+        matchStatusEl.textContent = 'ROOM LOBBY';
+        returnToLobbyButton.disabled = true;
+        returnToLobbyButton.textContent = 'WAITING FOR HOST';
+        return;
+      }
+      if (payload.type === 'match-start') {
+        matchDurationMinutes = Math.min(15, Math.max(2, Number(payload.minutes) || 5));
+        matchSeconds = matchDurationMinutes * 60;
+        timerAccumulator = 0;
+        blueScore = 0;
+        orangeScore = 0;
+        blueScoreEl.textContent = '0';
+        orangeScoreEl.textContent = '0';
+        clockEl.textContent = `${matchDurationMinutes}:00`;
+        setActivePlayers(roomPlayers);
+        resetKickoff();
+        receivedSnapshots = [];
+        startMatch();
+        return;
+      }
+      if (payload.type !== 'snapshot' || !payload.ball || !payload.cars) return;
+      receivedSnapshots.push({ receivedAt: performance.now(), ball: payload.ball, cars: payload.cars });
+      if (receivedSnapshots.length > 8) receivedSnapshots.shift();
+      if (payload.activeSlots) {
+        cars.forEach((car, slot) => {
+          activeSlots[slot] = payload.activeSlots!.includes(slot);
+          car.mesh.visible = activeSlots[slot];
+          car.body.collisionResponse = activeSlots[slot];
+        });
+      }
+      blueScore = payload.blue ?? blueScore;
+      orangeScore = payload.orange ?? orangeScore;
+      matchSeconds = payload.time ?? matchSeconds;
+      paused = payload.paused ?? paused;
       updatePauseUI();
       blueScoreEl.textContent = String(blueScore);
       orangeScoreEl.textContent = String(orangeScore);
       clockEl.textContent = `${Math.floor(matchSeconds / 60)}:${String(matchSeconds % 60).padStart(2, '0')}`;
       if (matchSeconds === 0) {
-        running = false;
-        paused = false;
-        updatePauseUI();
-        fadeAmbientMusic();
-        matchStatusEl.textContent = blueScore === orangeScore ? 'DRAW — KICKOFF AGAIN' : blueScore > orangeScore ? 'BLUE WINS' : 'ORANGE WINS';
+        showMatchEnd();
       }
     });
     connection.on('close', () => {
+      if (connectionTimeout) window.clearTimeout(connectionTimeout);
       running = false;
       paused = false;
       localPaused = false;
@@ -558,37 +930,114 @@ function joinMatch(code: string) {
       updatePauseUI();
       lobby.classList.remove('hidden');
       statusEl.textContent = 'Disconnected from host. Rejoin to play.';
+      document.querySelector<HTMLButtonElement>('#join-button')!.disabled = false;
+      playerNameInput.disabled = false;
+      roomCode = '';
+      updateRoomLobby();
     });
+    connection.on('error', error => failJoin(`Could not connect (${error.type}). Ask the host to create a fresh room and try again.`));
   });
-  peer.on('error', error => { statusEl.textContent = `Could not join: ${error.type}`; });
+  peer.on('disconnected', () => {
+    if (running) return;
+    failJoin('Multiplayer server connection lost. Check the server and try again.');
+  });
+  peer.on('error', error => {
+    if (error.type === 'server-not-configured') {
+      failJoin('Online server is not configured for this build. Deploy server/multiplayer.js and set GAME_SERVER_URL in GitHub repository variables.');
+      return;
+    }
+    const message = error.type === 'relay-unreachable'
+      ? 'Could not reach the multiplayer server. It will retry briefly; check its deployment if it stays offline.'
+      : `Could not join (${error.type}). Confirm the room code and try again.`;
+    failJoin(message);
+  });
 }
 
 document.querySelector<HTMLButtonElement>('#host-button')!.addEventListener('click', hostMatch);
 document.querySelector<HTMLButtonElement>('#join-button')!.addEventListener('click', () => {
   const code = (document.querySelector<HTMLInputElement>('#room-input')!).value.trim().toUpperCase();
-  if (code) joinMatch(code);
+  joinMatch(code);
+});
+
+durationSelect.addEventListener('change', () => {
+  matchDurationMinutes = Math.min(15, Math.max(2, Number(durationSelect.value) || 5));
+  updateRoomLobby();
+  if (isHost) sendLobbyState();
+});
+
+startOnlineButton.addEventListener('click', () => {
+  const activeConnections = hostConnections.filter(conn => conn.open);
+  if (!isHost || roomPlayers.length < 2 || activeConnections.length < roomPlayers.length - 1 || running) return;
+  matchDurationMinutes = Math.min(15, Math.max(2, Number(durationSelect.value) || 5));
+  matchSeconds = matchDurationMinutes * 60;
+  timerAccumulator = 0;
+  blueScore = 0;
+  orangeScore = 0;
+  blueScoreEl.textContent = '0';
+  orangeScoreEl.textContent = '0';
+  clockEl.textContent = `${matchDurationMinutes}:00`;
+  setActivePlayers(roomPlayers);
+  resetKickoff();
+  receivedSnapshots = [];
+  activeConnections.forEach(activeConnection => activeConnection.send({ type: 'match-start', minutes: matchDurationMinutes }));
+  startMatch();
+  broadcastSnapshot();
+});
+
+document.querySelector<HTMLButtonElement>('#copy-room-link')!.addEventListener('click', async event => {
+  const button = event.currentTarget as HTMLButtonElement;
+  if (['localhost', '127.0.0.1', '::1'].includes(location.hostname)) {
+    statusEl.textContent = 'This localhost link only works on your computer. Share the room code and have your friend open the published HTTPS game.';
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(roomInviteLink);
+    button.textContent = 'LINK COPIED';
+  } catch {
+    statusEl.textContent = `Copy unavailable — share this link manually: ${roomInviteLink}`;
+  }
 });
 
 const roomFromUrl = new URL(location.href).searchParams.get('room');
 if (roomFromUrl) {
   (document.querySelector<HTMLInputElement>('#room-input')!).value = roomFromUrl.toUpperCase();
-  joinMatch(roomFromUrl.toUpperCase());
+  if (/^[A-HJ-NP-Z2-9]{8}$/.test(roomFromUrl.toUpperCase())) {
+    statusEl.textContent = 'Invite loaded — choose your player name, then press JOIN.';
+  }
+}
+
+function resetCar(slot: number) {
+  const car = cars[slot];
+  const spawn = carSpawnPositions[slot];
+  car.body.wakeUp();
+  car.body.position.set(spawn[0], spawn[1], spawn[2]);
+  car.body.velocity.setZero();
+  car.body.angularVelocity.setZero();
+  car.body.quaternion.set(0, 0, 0, 1);
+  stuckTimes[slot] = 0;
+}
+
+function resetKickoff() {
+  goalCooldown = 0;
+  ballBody.position.set(0, 1.2, 0);
+  ballBody.velocity.setZero();
+  ballBody.angularVelocity.setZero();
+  cars.forEach((_car, slot) => { if (activeSlots[slot]) resetCar(slot); });
+}
+
+function requestCarReset() {
+  if (!running) return;
+  if (!solo && !isHost) {
+    if (connection?.open) connection.send({ type: 'reset' });
+    return;
+  }
+  resetCar(localSlot);
 }
 
 function resetPositions(scoringTeam: 'blue' | 'orange') {
   if (goalCooldown > 0) return;
   goalCooldown = 2;
-  ballBody.position.set(0, 1.2, 0);
-  ballBody.velocity.setZero();
-  ballBody.angularVelocity.setZero();
-  player.body.position.set(0, 1, -7);
-  player.body.velocity.setZero();
-  player.body.angularVelocity.setZero();
-  player.body.quaternion.set(0, 0, 0, 1);
-  opponent.body.position.set(0, 1, 7);
-  opponent.body.velocity.setZero();
-  opponent.body.angularVelocity.setZero();
-  opponent.body.quaternion.set(0, 0, 0, 1);
+  resetKickoff();
   if (scoringTeam === 'blue') blueScore++; else orangeScore++;
   blueScoreEl.textContent = String(blueScore);
   orangeScoreEl.textContent = String(orangeScore);
@@ -622,15 +1071,22 @@ function drive(body: CANNON.Body, steer: number, throttle: number, boost: boolea
   }
 }
 
+function sendRemoteInput(remoteInput: typeof input) {
+  const now = performance.now();
+  if (!connection?.open || now - lastInputSentAt < 33) return;
+  connection.send({ type: 'input', input: remoteInput, slot: localSlot });
+  lastInputSentAt = now;
+}
+
 function updateVehicle(dt: number) {
   input.forward = (keys.forward ? 1 : 0) - (keys.back ? 1 : 0);
   input.turn = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
   input.boost = keys.boost;
 
   if (!solo && !isHost) {
-    if (connection?.open) connection.send({ type: 'input', input });
+    sendRemoteInput(input);
   } else {
-    drive(player.body, input.turn, input.forward, input.boost, dt);
+    drive(cars[0].body, input.turn, input.forward, input.boost, dt);
   }
 
   if (solo) {
@@ -665,19 +1121,52 @@ function updateVehicle(dt: number) {
     const boost = botToBall > 7 && Math.abs(difference) < .28;
     drive(opponent.body, THREE.MathUtils.clamp(difference * 2.2, -1, 1), throttle, boost, dt);
   } else if (isHost) {
-    drive(opponent.body, remoteInput.turn, remoteInput.forward, remoteInput.boost, dt);
+    hostConnections.forEach(conn => {
+      const slot = conn.playerSlot;
+      if (conn.open && slot !== undefined && activeSlots[slot]) {
+        const remote = remoteInputs[slot];
+        drive(cars[slot].body, remote.turn, remote.forward, remote.boost, dt);
+      }
+    });
   }
 }
 
 function syncMeshes() {
-  player.mesh.position.copy(player.body.position as unknown as THREE.Vector3);
-  player.mesh.quaternion.copy(player.body.quaternion as unknown as THREE.Quaternion);
-  opponent.mesh.position.copy(opponent.body.position as unknown as THREE.Vector3);
-  opponent.mesh.quaternion.copy(opponent.body.quaternion as unknown as THREE.Quaternion);
+  if (!solo && !isHost && receivedSnapshots.length) {
+    const renderAt = performance.now() - 100;
+    while (receivedSnapshots.length > 2 && receivedSnapshots[1].receivedAt <= renderAt) receivedSnapshots.shift();
+    const older = receivedSnapshots[0];
+    const newer = receivedSnapshots[1] || older;
+    const span = newer.receivedAt - older.receivedAt;
+    const blend = span > 0 ? THREE.MathUtils.clamp((renderAt - older.receivedAt) / span, 0, 1) : 1;
+    ballBody.position.set(
+      THREE.MathUtils.lerp(older.ball[0], newer.ball[0], blend),
+      THREE.MathUtils.lerp(older.ball[1], newer.ball[1], blend),
+      THREE.MathUtils.lerp(older.ball[2], newer.ball[2], blend)
+    );
+    cars.forEach((car, slot) => {
+      const oldState = older.cars[slot];
+      const newState = newer.cars[slot] || oldState;
+      if (!oldState || !newState) return;
+      car.body.position.set(
+        THREE.MathUtils.lerp(oldState.position[0], newState.position[0], blend),
+        THREE.MathUtils.lerp(oldState.position[1], newState.position[1], blend),
+        THREE.MathUtils.lerp(oldState.position[2], newState.position[2], blend)
+      );
+      const oldRotation = new THREE.Quaternion(...oldState.rotation as [number, number, number, number]);
+      const newRotation = new THREE.Quaternion(...newState.rotation as [number, number, number, number]);
+      oldRotation.slerp(newRotation, blend);
+      car.body.quaternion.set(oldRotation.x, oldRotation.y, oldRotation.z, oldRotation.w);
+    });
+  }
+  cars.forEach(car => {
+    car.mesh.position.copy(car.body.position as unknown as THREE.Vector3);
+    car.mesh.quaternion.copy(car.body.quaternion as unknown as THREE.Quaternion);
+  });
   ball.position.copy(ballBody.position as unknown as THREE.Vector3);
   ball.quaternion.copy(ballBody.quaternion as unknown as THREE.Quaternion);
 
-  const controlledCar = !solo && !isHost ? opponent : player;
+  const controlledCar = cars[localSlot] || player;
   const carPosition = controlledCar.mesh.position;
   const yawEuler = new CANNON.Vec3();
   controlledCar.body.quaternion.toEuler(yawEuler);
@@ -703,10 +1192,11 @@ function broadcastSnapshot() {
   const snapshot = {
     type: 'snapshot',
     ball: [ballBody.position.x, ballBody.position.y, ballBody.position.z],
-    player: [player.body.position.x, player.body.position.y, player.body.position.z],
-    opponent: [opponent.body.position.x, opponent.body.position.y, opponent.body.position.z],
-    playerRotation: [player.body.quaternion.x, player.body.quaternion.y, player.body.quaternion.z, player.body.quaternion.w],
-    opponentRotation: [opponent.body.quaternion.x, opponent.body.quaternion.y, opponent.body.quaternion.z, opponent.body.quaternion.w],
+    cars: cars.map(car => ({
+      position: [car.body.position.x, car.body.position.y, car.body.position.z],
+      rotation: [car.body.quaternion.x, car.body.quaternion.y, car.body.quaternion.z, car.body.quaternion.w]
+    })),
+    activeSlots: activeSlots.flatMap((active, slot) => active ? [slot] : []),
     blue: blueScore,
     orange: orangeScore,
     time: matchSeconds,
@@ -729,9 +1219,7 @@ function animate(now: number) {
   if (running) {
     const remoteClient = !solo && !isHost;
     if (paused || localPaused) {
-      if (remoteClient && connection?.open) {
-        connection.send({ type: 'input', input: { forward: 0, turn: 0, boost: false } });
-      }
+      if (remoteClient) sendRemoteInput({ forward: 0, turn: 0, boost: false });
       if (isHost) {
         broadcastAccumulator += dt;
         if (broadcastAccumulator > .05) {
@@ -763,8 +1251,8 @@ function animate(now: number) {
     }
 
     if (goalCooldown === 0) {
-      if (ballBody.position.x < -18.2 && Math.abs(ballBody.position.z) < 4.2) resetPositions('orange');
-      if (ballBody.position.x > 18.2 && Math.abs(ballBody.position.z) < 4.2) resetPositions('blue');
+      if (ballBody.position.y < 3.5 && ballBody.position.x < -18.2 && Math.abs(ballBody.position.z) < 4.2) resetPositions('orange');
+      if (ballBody.position.y < 3.5 && ballBody.position.x > 18.2 && Math.abs(ballBody.position.z) < 4.2) resetPositions('blue');
     }
 
     // Hard arena containment prevents runaway bodies and frame crashes.
@@ -786,42 +1274,21 @@ function animate(now: number) {
     const ballSpeed = ballBody.velocity.length();
     if (ballSpeed > 48) ballBody.velocity.scale(48 / ballSpeed, ballBody.velocity);
 
-    if (Math.abs(player.body.position.x) > 22 || Math.abs(player.body.position.z) > 15 || player.body.position.y < -2) {
-      player.body.position.set(0, 1, -7);
-      player.body.velocity.setZero();
-      player.body.angularVelocity.setZero();
-      player.body.quaternion.set(0, 0, 0, 1);
-    }
-
-    const playerSpeed = player.body.velocity.length();
-    if ((input.forward !== 0 || input.turn !== 0 || input.boost) && playerSpeed < 1.2) playerStuckTime += dt;
-    else playerStuckTime = 0;
-
-    if (playerStuckTime > 1.5 || player.body.position.y > 3 || player.body.position.y < -1.5) {
-      player.body.position.set(0, 1, -7);
-      player.body.velocity.setZero();
-      player.body.angularVelocity.setZero();
-      player.body.quaternion.set(0, 0, 0, 1);
-      playerStuckTime = 0;
-    }
-
-    const botSpeed = opponent.body.velocity.length();
-    if (botSpeed < 1.2) botStuckTime += dt; else botStuckTime = 0;
-    if (botStuckTime > 2.5 || opponent.body.position.y > 3 || Math.abs(opponent.body.position.x) > 22 || Math.abs(opponent.body.position.z) > 15) {
-      opponent.body.position.set(0, 1, 7);
-      opponent.body.velocity.setZero();
-      opponent.body.angularVelocity.setZero();
-      opponent.body.quaternion.set(0, 0, 0, 1);
-      botStuckTime = 0;
-    }
+    cars.forEach((car, slot) => {
+      if (!activeSlots[slot]) return;
+      const body = car.body;
+      const outsideArena = Math.abs(body.position.x) > 22 || Math.abs(body.position.z) > 15 || body.position.y < -2;
+      const localInput = slot === 0 ? input : remoteInputs[slot];
+      const isBot = solo && slot === 2;
+      const attempting = isBot || localInput.forward !== 0 || localInput.turn !== 0 || localInput.boost;
+      const speed = body.velocity.length();
+      stuckTimes[slot] = attempting && speed < 1.2 ? stuckTimes[slot] + dt : 0;
+      const stuckLimit = isBot ? 2.5 : 1.5;
+      if (outsideArena || body.position.y > 3 || body.position.y < -1.5 || stuckTimes[slot] > stuckLimit) resetCar(slot);
+    });
 
     if (matchSeconds === 0) {
-      running = false;
-      paused = false;
-      localPaused = false;
-      updatePauseUI();
-      fadeAmbientMusic();
-      matchStatusEl.textContent = blueScore === orangeScore ? 'DRAW — KICKOFF AGAIN' : blueScore > orangeScore ? 'BLUE WINS' : 'ORANGE WINS';
+      showMatchEnd();
     }
 
     broadcastAccumulator += dt;
@@ -847,19 +1314,13 @@ resize();
 requestAnimationFrame(animate);
 
 window.addEventListener('keydown', event => {
-  if (event.code === 'KeyR') {
-    player.body.position.set(0, 1, -7);
-    player.body.velocity.setZero();
-    player.body.angularVelocity.setZero();
-    player.body.quaternion.set(0, 0, 0, 1);
+  if (!isTextEntryTarget(event.target) && event.code === 'KeyR') {
+    requestCarReset();
   }
 });
 
 document.querySelector<HTMLButtonElement>('#reset-button')!.addEventListener('click', () => {
-  player.body.position.set(0, 1, -7);
-  player.body.velocity.setZero();
-  player.body.angularVelocity.setZero();
-  player.body.quaternion.set(0, 0, 0, 1);
+  requestCarReset();
 });
 
 matchStatusEl.textContent = 'READY TO PLAY';

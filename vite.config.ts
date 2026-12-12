@@ -14,7 +14,7 @@ export default defineConfig({
         theme_color: '#09051a',
         background_color: '#09051a',
         display: 'standalone',
-        orientation: 'landscape',
+        orientation: 'any',
         start_url: './',
         scope: './',
         icons: [{ src: './icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }]
